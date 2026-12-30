@@ -17,6 +17,7 @@ use tower::ServiceExt;
 use tower_http::services::ServeDir;
 
 use crate::jobs::Jobs;
+use crate::look::{PLAN, STYLE};
 use crate::store::{valid_name, Role, Store, User};
 use crate::zipsite::{self, LIMITS};
 
@@ -197,15 +198,10 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-const STYLE: &str = "body{font:16px/1.5 system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem;
-color:#222;background:#faf9f7}nav{display:flex;gap:1rem;border-bottom:1px solid #ddd;padding-bottom:.5rem}
-nav form{margin-left:auto}input,select,button{font:inherit;padding:.3rem .5rem;margin:.2rem 0}
-li{margin:.4rem 0}li form{display:inline}code{word-break:break-all}.open{font-size:1.2rem}";
-
 fn page(lang: &Lang, user: Option<&User>, title: &str, body: &str) -> Html<String> {
     let nav = match user {
         Some(u) => format!(
-            "<nav><a href=/projects>{}</a><a href=/account>{}</a>{}<form method=post action=/logout><button>{} ({})</button></form></nav>",
+            "<nav><b>PPG web</b><a href=/app/>{}</a><a href=/account>{}</a>{}<form method=post action=/logout><button>{} ({})</button></form></nav>",
             lang.t("Progetti", "Projects"),
             lang.t("Il mio account", "My account"),
             if u.admin { format!("<a href=/admin>{}</a>", lang.t("Amministrazione", "Administration")) } else { String::new() },
@@ -216,7 +212,7 @@ fn page(lang: &Lang, user: Option<&User>, title: &str, body: &str) -> Html<Strin
     };
     Html(format!(
         "<!doctype html><html lang={}><meta charset=utf-8><meta name=viewport content=\"width=device-width\">\
-         <title>{title} - PPG web</title><style>{STYLE}</style>{nav}<h1>{title}</h1>{body}",
+         <title>{title} - PPG web</title><style>{STYLE}</style>{nav}<main><h1>{title}</h1>{body}</main>",
         lang.t("it", "en"),
         title = escape(title)
     ))
@@ -232,14 +228,23 @@ fn refused(lang: &Lang, user: &User, status: StatusCode, it: &str, en: &str) -> 
 }
 
 fn login_form(lang: &Lang, note: &str) -> Html<String> {
-    let body = format!(
-        "<p>{note}</p><form method=post action=/login><p><label>{}<br><input name=name autocomplete=username required></label>\
-         <p><label>Password<br><input type=password name=password autocomplete=current-password required></label>\
-         <p><button>{}</button></form>",
+    Html(format!(
+        "<!doctype html><html lang={}><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">\
+         <title>PPG web - {}</title><style>{STYLE}</style><div class=door><section class=side>\
+         <h1>PPG web</h1><p class=sub>{}</p><p class=note role=alert>{note}</p>\
+         <form method=post action=/login>\
+         <label>{}<input name=name autocomplete=username autocapitalize=none autofocus required></label>\
+         <label>Password<input type=password name=password autocomplete=current-password required></label>\
+         <button class=primary>{}</button></form>\
+         <p class=help>{}</p></section><div class=drawing>{PLAN}</div></div>",
+        lang.t("it", "en"),
+        lang.t("Accesso", "Sign in"),
+        lang.t("Fotogrammetria di scavo, dalle foto alla pianta delle unità.", "Excavation photogrammetry, from photos to the plan of the units."),
         lang.t("Utente", "User"),
-        lang.t("Entra", "Sign in")
-    );
-    page(lang, None, lang.t("Accesso", "Sign in"), &body)
+        lang.t("Entra", "Sign in"),
+        lang.t("Non hai un account o hai perso la password? Chiedi all'amministratore del server.",
+            "No account, or lost password? Ask whoever runs this server."),
+    ))
 }
 
 async fn login_page(headers: HeaderMap) -> Html<String> {
@@ -297,7 +302,7 @@ async fn login(State(app): Shared, peer: Option<Extension<ConnectInfo<SocketAddr
     app.failures.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
     let secure = if app.config.secure_cookies { "; Secure" } else { "" };
     let cookie = format!("{}={id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000{secure}", app.cookie_name());
-    ([(header::SET_COOKIE, cookie)], Redirect::to("/projects")).into_response()
+    ([(header::SET_COOKIE, cookie)], Redirect::to("/app/")).into_response()
 }
 
 async fn logout(State(app): Shared, headers: HeaderMap) -> Response {

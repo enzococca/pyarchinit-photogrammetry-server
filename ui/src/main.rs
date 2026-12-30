@@ -40,6 +40,12 @@ fn App() -> impl IntoView {
 #[component]
 fn Projects() -> impl IntoView {
     let list = RwSignal::new(None::<Vec<Listed>>);
+    let admin = RwSignal::new(false);
+    spawn_local(async move {
+        if let Ok(me) = fetch::<serde_json::Value>("/app/api/me").await {
+            admin.set(me["admin"] == true);
+        }
+    });
     spawn_local(async move {
         list.set(Some(fetch("/app/api/projects").await.unwrap_or_default()));
     });
@@ -47,7 +53,7 @@ fn Projects() -> impl IntoView {
         <div class="home">
             <header class="top">
                 <span class="name">"PPG web"</span>
-                <a href="/admin">{t("Utenti e progetti", "Users and projects")}</a>
+                <Show when=move || admin.get()><a href="/admin">{t("Utenti e progetti", "Users and projects")}</a></Show>
                 <a href="/account">{t("Il mio account", "My account")}</a>
             </header>
             <div class="cards">

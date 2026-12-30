@@ -101,7 +101,7 @@ async fn login_gives_a_protected_cookie() {
     let r = s.get("", "/projects").await;
     assert_eq!((r.status(), to(&r)), (StatusCode::SEE_OTHER, "/login"));
     let r = s.post("", "/login", "name=vera&password=test+password+1", ORIGIN).await;
-    assert_eq!((r.status(), to(&r)), (StatusCode::SEE_OTHER, "/projects"));
+    assert_eq!((r.status(), to(&r)), (StatusCode::SEE_OTHER, "/app/"));
     let cookie = r.headers()[header::SET_COOKIE].to_str().unwrap().to_string();
     for part in ["HttpOnly", "SameSite=Lax", "Secure", "Path=/"] {
         assert!(cookie.contains(part), "{cookie}");
