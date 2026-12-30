@@ -33,7 +33,7 @@ fn server() -> Server {
 impl Server {
     fn cookie(&self, name: &str) -> String {
         let id = self.store.verify(name, PASSWORD).unwrap().id;
-        format!("ppg_session={}", self.store.new_session(id).unwrap())
+        format!("__Host-ppg_session={}", self.store.new_session(id).unwrap())
     }
 
     async fn send(&self, request: Request<Body>) -> Response {
@@ -257,4 +257,91 @@ async fn account_and_logout() {
     assert!(s.store.verify("vera", "brand new password").is_some());
     let old = Request::get("/projects").header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
     assert_eq!(s.send(old).await.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn a_site_cannot_register_a_service_worker() {
+    let s = server();
+    s.put_site(&s.token("edi"), "tell", site()).await;
+    let r = Request::get("/p/tell/site/index.html")
+        .header(header::HOST, "ppg.example")
+        .header(header::COOKIE, s.cookie("vera"))
+        .header("service-worker", "script")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(s.send(r).await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_folder_redirect_stays_in_its_project() {
+    let s = server();
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for name in ["index.html", "site.json", "p/other/site/index.html", "/x"] {
+        if !name.starts_with('/') {
+            z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        }
+    }
+    z.add_directory("evil.example", zip::write::SimpleFileOptions::default()).unwrap();
+    let zip = z.finish().unwrap().into_inner();
+    assert_eq!(s.put_site(&s.token("edi"), "tell", zip).await, StatusCode::NO_CONTENT);
+    for path in ["p/other/site", "/evil.example"] {
+        let r = s.get("vera", &format!("/p/tell/site/{path}")).await;
+        assert_eq!(to(&r), format!("/p/tell/site/{path}/"));
+    }
+}
+
+#[tokio::test]
+async fn an_upload_does_not_outlive_the_permission() {
+    for delete_project in [false, true] {
+        let s = server();
+        let token = s.token("edi");
+        let (send, body) = tokio::sync::mpsc::channel::<Vec<u8>>(1);
+        let request = Request::put("/api/projects/tell/site")
+            .header(header::HOST, "ppg.example")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::from_stream(Chunks(body)))
+            .unwrap();
+        let router = s.router.clone();
+        let upload = tokio::spawn(async move { router.oneshot(request).await.unwrap().status() });
+        let zip = site();
+        send.send(zip[..10].to_vec()).await.unwrap();
+        send.send(zip[10..20].to_vec()).await.unwrap(); // taken: the role has been checked
+        if delete_project {
+            s.post("root", "/admin/projects/tell/delete", "", ORIGIN).await;
+        } else {
+            s.store.set_member("tell", "edi", None).unwrap();
+        }
+        send.send(zip[20..].to_vec()).await.unwrap();
+        drop(send);
+        assert_eq!(upload.await.unwrap(), StatusCode::NOT_FOUND);
+        assert!(!s._dir.path().join("sites/tell").exists());
+    }
+}
+
+struct Chunks(tokio::sync::mpsc::Receiver<Vec<u8>>);
+
+impl futures_core::Stream for Chunks {
+    type Item = Result<Vec<u8>, std::io::Error>;
+    fn poll_next(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx).map(|c| c.map(Ok))
+    }
+}
+
+#[tokio::test]
+async fn guessing_from_elsewhere_does_not_lock_the_user_out() {
+    let s = server();
+    let attempt = |from: &str, password: &str| {
+        Request::post("/login")
+            .header(header::HOST, "ppg.example")
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header("x-forwarded-for", from)
+            .body(Body::from(format!("name=root&password={password}")))
+            .unwrap()
+    };
+    for _ in 0..6 {
+        s.send(attempt("203.0.113.9", "nope")).await;
+    }
+    assert_eq!(s.send(attempt("203.0.113.9", "nope")).await.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(s.send(attempt("198.51.100.2", "test+password+1")).await.status(), StatusCode::SEE_OTHER);
 }

@@ -18,7 +18,7 @@ Who is not a member of a project does not see it and cannot download its files. 
 ```sh
 cargo build --release
 ./target/release/ppg-server --data /srv/ppg admin yourname   # asks the password
-./target/release/ppg-server --data /srv/ppg serve            # http://127.0.0.1:8090
+./target/release/ppg-server --data /srv/ppg serve --insecure-cookies   # a local try: http://127.0.0.1:8090
 ```
 
 On a local network without https: `serve --listen 0.0.0.0:8090 --insecure-cookies` (passwords travel in clear).

@@ -18,7 +18,7 @@ Chi non è membro di un progetto non lo vede e non ne scarica i file. Non c'è r
 ```sh
 cargo build --release
 ./target/release/ppg-server --data /srv/ppg admin tuonome    # chiede la password
-./target/release/ppg-server --data /srv/ppg serve            # http://127.0.0.1:8090
+./target/release/ppg-server --data /srv/ppg serve --insecure-cookies   # prova in locale: http://127.0.0.1:8090
 ```
 
 In rete locale senza https: `serve --listen 0.0.0.0:8090 --insecure-cookies` (le password viaggiano in chiaro).

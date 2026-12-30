@@ -66,3 +66,12 @@ fn a_link_in_the_zip_is_refused() {
     c.set_position(0);
     assert!(unpack(c, &dir.path().join("tell"), LIMITS).is_err());
 }
+
+#[test]
+fn what_the_mac_adds_to_a_zip_is_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("tell");
+    let z = zip(&[("site/index.html", b"x"), ("site/site.json", b"{}"), ("__MACOSX/site/._index.html", b"x")]);
+    unpack(z, &dest, LIMITS).unwrap();
+    assert!(dest.join("index.html").is_file() && !dest.join("__MACOSX").exists());
+}

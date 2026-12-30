@@ -126,6 +126,11 @@ impl Store {
     }
 
     pub fn verify(&self, name: &str, password: &str) -> Option<User> {
+        self.check(name, password).map(|(user, _)| user)
+    }
+
+    /// The user and the stored hash the password matched, for [`Store::session_for`].
+    pub fn check(&self, name: &str, password: &str) -> Option<(User, String)> {
         let found = self
             .db()
             .query_row("SELECT id, name, admin, password FROM users WHERE name = ?1", [name], |r| {
@@ -138,7 +143,7 @@ impl Store {
             Some((user, stored)) => {
                 let parsed = PasswordHash::new(&stored).ok()?;
                 Argon2::default().verify_password(password.as_bytes(), &parsed).ok()?;
-                Some(user)
+                Some((user, stored))
             }
             None => {
                 // the same work as for a known user: the time taken does not tell which names exist
@@ -186,6 +191,20 @@ impl Store {
             params![digest(&id), user, format!("+{SESSION_DAYS} days")],
         )?;
         Ok(id)
+    }
+
+    /// A session only while the password is still the one checked: a login overtaken by a reset gets none.
+    pub fn session_for(&self, user: i64, checked: &str) -> Result<String> {
+        let id = self.new_session(user)?;
+        let stale = self.db().execute(
+            "DELETE FROM sessions WHERE digest = ?1 AND NOT EXISTS (SELECT 1 FROM users WHERE id = ?2 AND password = ?3)",
+            params![digest(&id), user, checked],
+        )?;
+        if stale == 0 {
+            Ok(id)
+        } else {
+            Err(Error::Missing)
+        }
     }
 
     pub fn session(&self, id: &str) -> Option<User> {

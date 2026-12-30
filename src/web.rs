@@ -1,12 +1,13 @@
 //! The pages, the project files and the upload API.
 use std::collections::HashMap;
 use std::io::{Seek, Write};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Form, Multipart, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Form, Multipart, Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -18,11 +19,12 @@ use tower_http::services::ServeDir;
 use crate::store::{valid_name, Role, Store, User};
 use crate::zipsite::{self, LIMITS};
 
-const COOKIE: &str = "ppg_session";
 /// Of an uploaded zip.
 const MAX_UPLOAD: u64 = 8 << 30;
 const TRIES: u32 = 5;
 const PAUSE: Duration = Duration::from_secs(60);
+/// Passwords checked at once: each takes some 20 MB and a core.
+const HASHING: usize = 3;
 
 pub struct Config {
     pub data: PathBuf,
@@ -34,12 +36,15 @@ struct App {
     store: Arc<Store>,
     config: Config,
     failures: Mutex<HashMap<String, (u32, Instant)>>,
+    hashing: tokio::sync::Semaphore,
+    /// Held while a project's files are put in place or removed.
+    sites: tokio::sync::Mutex<()>,
 }
 
 type Shared = State<Arc<App>>;
 
 pub fn app(store: Arc<Store>, config: Config) -> Router {
-    let state = Arc::new(App { store, config, failures: Mutex::default() });
+    let state = Arc::new(App { store, config, failures: Mutex::default(), hashing: tokio::sync::Semaphore::new(HASHING), sites: Default::default() });
     Router::new()
         .route("/", get(|| async { Redirect::to("/projects") }))
         .route("/login", get(login_page).post(login))
@@ -70,6 +75,22 @@ fn text_of<'a>(headers: &'a HeaderMap, name: header::HeaderName) -> &'a str {
 }
 
 impl App {
+    /// `__Host-`: a script of a site cannot set a cookie of this name for one path to get in the way.
+    fn cookie_name(&self) -> &'static str {
+        if self.config.secure_cookies {
+            "__Host-ppg_session"
+        } else {
+            "ppg_session"
+        }
+    }
+
+    async fn hashing(&self) -> Result<tokio::sync::SemaphorePermit<'_>, Response> {
+        match tokio::time::timeout(Duration::from_secs(10), self.hashing.acquire()).await {
+            Ok(Ok(permit)) => Ok(permit),
+            _ => Err((StatusCode::SERVICE_UNAVAILABLE, "busy, try again").into_response()),
+        }
+    }
+
     /// The address the browser used, when its Host header is one.
     fn origin(&self, headers: &HeaderMap) -> Option<String> {
         let host = text_of(headers, header::HOST);
@@ -81,7 +102,7 @@ impl App {
         text_of(headers, header::COOKIE)
             .split(';')
             .filter_map(|p| p.trim().split_once('='))
-            .find(|(k, _)| *k == COOKIE)
+            .find(|(k, _)| *k == self.cookie_name())
             .map(|(_, v)| v)
     }
 
@@ -209,29 +230,51 @@ struct Login {
     password: String,
 }
 
-async fn login(State(app): Shared, headers: HeaderMap, Form(form): Form<Login>) -> Response {
+/// Where a request comes from: the connection, or what the proxy on this machine says.
+fn client(headers: &HeaderMap, peer: Option<SocketAddr>) -> String {
+    match peer {
+        Some(a) if !a.ip().is_loopback() => a.ip().to_string(),
+        _ => text_of(headers, header::HeaderName::from_static("x-forwarded-for"))
+            .rsplit(',')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(45)
+            .collect(),
+    }
+}
+
+async fn login(State(app): Shared, peer: Option<Extension<ConnectInfo<SocketAddr>>>, headers: HeaderMap, Form(form): Form<Login>) -> Response {
     let lang = Lang::of(&headers);
+    let name: String = form.name.chars().take(60).collect();
+    let key = format!("{} {name}", client(&headers, peer.map(|Extension(ConnectInfo(a))| a)));
     {
         let mut failures = app.failures.lock().unwrap_or_else(|p| p.into_inner());
         failures.retain(|_, (_, last)| last.elapsed() < PAUSE);
+        // by client and name: guesses from elsewhere do not lock the user out
         // counted before the password is checked, so that parallel guesses count too
-        let entry = failures.entry(form.name.chars().take(60).collect()).or_insert((0, Instant::now()));
+        let entry = failures.entry(key.clone()).or_insert((0, Instant::now()));
         if entry.0 >= TRIES {
             let note = lang.t("Troppi tentativi: riprova fra un minuto.", "Too many tries: wait a minute.");
             return (StatusCode::TOO_MANY_REQUESTS, login_form(&lang, note)).into_response();
         }
         *entry = (entry.0 + 1, Instant::now());
     }
+    let permit = match app.hashing().await {
+        Ok(permit) => permit,
+        Err(busy) => return busy,
+    };
     let store = app.store.clone();
-    let name = form.name.clone();
-    let user = tokio::task::spawn_blocking(move || store.verify(&name, &form.password)).await.ok().flatten();
-    let Some(Ok(id)) = user.map(|u| app.store.new_session(u.id)) else {
+    let checked = tokio::task::spawn_blocking(move || store.check(&form.name, &form.password)).await.ok().flatten();
+    drop(permit);
+    let Some(Ok(id)) = checked.map(|(user, seen)| app.store.session_for(user.id, &seen)) else {
         let note = lang.t("Utente o password errati.", "Wrong user or password.");
         return (StatusCode::UNAUTHORIZED, login_form(&lang, note)).into_response();
     };
-    app.failures.lock().unwrap_or_else(|p| p.into_inner()).remove(&form.name);
+    app.failures.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
     let secure = if app.config.secure_cookies { "; Secure" } else { "" };
-    let cookie = format!("{COOKIE}={id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000{secure}");
+    let cookie = format!("{}={id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000{secure}", app.cookie_name());
     ([(header::SET_COOKIE, cookie)], Redirect::to("/projects")).into_response()
 }
 
@@ -239,7 +282,9 @@ async fn logout(State(app): Shared, headers: HeaderMap) -> Response {
     if let Some(id) = app.session_id(&headers) {
         app.store.end_session(id);
     }
-    ([(header::SET_COOKIE, format!("{COOKIE}=; Path=/; Max-Age=0"))], Redirect::to("/login")).into_response()
+    let secure = if app.config.secure_cookies { "; Secure" } else { "" };
+    let cookie = format!("{}=; Path=/; Max-Age=0{secure}", app.cookie_name());
+    ([(header::SET_COOKIE, cookie)], Redirect::to("/login")).into_response()
 }
 
 async fn projects(State(app): Shared, headers: HeaderMap) -> Result<Html<String>, Response> {
@@ -351,6 +396,10 @@ async fn site_file(State(app): Shared, request: Request) -> Result<Response, Res
     let mut parts = path.splitn(5, '/').skip(2);
     let (slug, rest) = (parts.next().unwrap_or(""), parts.nth(1).unwrap_or(""));
     app.member(request.headers(), slug)?;
+    // a service worker would answer with pages of its own, without the policy below
+    if request.headers().contains_key("service-worker") {
+        return Err(not_found());
+    }
     if !valid_name(slug) {
         return Err(not_found());
     }
@@ -374,6 +423,11 @@ async fn site_file(State(app): Shared, request: Request) -> Result<Response, Res
     let inner = inner.body(Body::empty()).map_err(|_| not_found())?;
     let mut response = ServeDir::new(app.site_dir(slug)).oneshot(inner).await.into_response();
     let headers = response.headers_mut();
+    // ServeDir only sees <rest>: its "add a slash" would leave the project
+    if headers.contains_key(header::LOCATION) {
+        let folder = format!("/p/{slug}/site/{rest}/");
+        headers.insert(header::LOCATION, HeaderValue::from_str(&folder).map_err(|_| not_found())?);
+    }
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&policy).map_err(|_| not_found())?);
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
     Ok(response)
@@ -431,23 +485,34 @@ async fn upload(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap
             received.add(&chunk).map_err(fail)?;
         }
     }
+    let _files = app.sites.lock().await;
+    // the upload can take long: the right to do it is asked again
+    if app.member(&headers, &slug)?.1 != Role::Editor {
+        return Err(not_found());
+    }
     received.publish(app.site_dir(&slug)).await.map_err(fail)?;
     Ok(Redirect::to(&format!("/p/{slug}")))
 }
 
-async fn api_upload(State(app): Shared, Path(slug): Path<String>, request: Request) -> Result<StatusCode, StatusCode> {
-    let token = text_of(request.headers(), header::AUTHORIZATION).strip_prefix("Bearer ").unwrap_or("");
+fn token_edits(app: &App, token: &str, slug: &str) -> Result<(), StatusCode> {
     let user = app.store.by_token(token).ok_or(StatusCode::UNAUTHORIZED)?;
-    match app.store.role(&user, &slug) {
-        None => return Err(StatusCode::NOT_FOUND),
-        Some(Role::Viewer) => return Err(StatusCode::FORBIDDEN),
-        Some(Role::Editor) => {}
+    match app.store.role(&user, slug) {
+        None => Err(StatusCode::NOT_FOUND),
+        Some(Role::Viewer) => Err(StatusCode::FORBIDDEN),
+        Some(Role::Editor) => Ok(()),
     }
+}
+
+async fn api_upload(State(app): Shared, Path(slug): Path<String>, request: Request) -> Result<StatusCode, StatusCode> {
+    let token = text_of(request.headers(), header::AUTHORIZATION).strip_prefix("Bearer ").unwrap_or("").to_string();
+    token_edits(&app, &token, &slug)?;
     let mut received = Received::new(&app).map_err(|_| StatusCode::INSUFFICIENT_STORAGE)?;
     let mut body = request.into_body().into_data_stream();
     while let Some(chunk) = std::future::poll_fn(|cx| futures_core::Stream::poll_next(std::pin::Pin::new(&mut body), cx)).await {
         received.add(&chunk.map_err(|_| StatusCode::BAD_REQUEST)?)?;
     }
+    let _files = app.sites.lock().await;
+    token_edits(&app, &token, &slug)?;
     received.publish(app.site_dir(&slug)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -480,6 +545,7 @@ struct OwnPassword {
 async fn own_password(State(app): Shared, headers: HeaderMap, Form(form): Form<OwnPassword>) -> Result<Redirect, Response> {
     let user = app.user(&headers)?;
     let lang = Lang::of(&headers);
+    let _permit = app.hashing().await?;
     let store = app.store.clone();
     let name = user.name.clone();
     let done = tokio::task::spawn_blocking(move || {
@@ -598,11 +664,18 @@ struct NewProject {
 
 async fn new_project(State(app): Shared, headers: HeaderMap, Form(f): Form<NewProject>) -> Result<Redirect, Response> {
     let user = app.administrator(&headers)?;
-    back_to_admin(&headers, &user, app.store.create_project(&f.slug, &f.title))
+    let _files = app.sites.lock().await;
+    let result = app.store.create_project(&f.slug, &f.title);
+    if result.is_ok() {
+        // nothing of an earlier project of this name
+        let _ = std::fs::remove_dir_all(app.site_dir(&f.slug));
+    }
+    back_to_admin(&headers, &user, result)
 }
 
 async fn delete_project(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap) -> Result<Redirect, Response> {
     let user = app.administrator(&headers)?;
+    let _files = app.sites.lock().await;
     let result = app.store.delete_project(&slug);
     if result.is_ok() && valid_name(&slug) {
         let _ = std::fs::remove_dir_all(app.site_dir(&slug));

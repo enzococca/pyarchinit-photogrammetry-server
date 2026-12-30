@@ -55,7 +55,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let router = app(Arc::new(store), Config { data: args.data, secure_cookies: !insecure_cookies });
             let listener = tokio::net::TcpListener::bind(listen).await?;
             println!("PPG web on http://{listen}");
-            axum::serve(listener, router)
+            if !insecure_cookies {
+                println!("Sign-in works through https only: for a try without it add --insecure-cookies.");
+            }
+            axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
                 .with_graceful_shutdown(async {
                     let _ = tokio::signal::ctrl_c().await;
                 })

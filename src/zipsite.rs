@@ -42,6 +42,10 @@ fn extract<R: Read + Seek>(zip: R, into: &Path, limits: Limits) -> Result<PathBu
         if entry.name().starts_with('/') || entry.name().contains('\\') {
             return Err(Error::Path);
         }
+        // what macOS adds when it compresses a folder
+        if name.starts_with("__MACOSX") {
+            continue;
+        }
         let path = into.join(name);
         if entry.is_dir() {
             std::fs::create_dir_all(path)?;

@@ -56,3 +56,11 @@ fn roles() {
     s.delete_project("tell").unwrap();
     assert_eq!(s.role(&anna, "tell"), None);
 }
+
+#[test]
+fn a_login_overtaken_by_a_reset_gives_no_session() {
+    let s = store();
+    let (user, seen) = s.check("anna", "correct horse 1").unwrap();
+    s.set_password("anna", "another password").unwrap();
+    assert!(s.session_for(user.id, &seen).is_err());
+}
