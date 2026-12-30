@@ -93,6 +93,11 @@ impl Jobs {
         })
     }
 
+    /// The engine script run for every job.
+    pub fn script(&self) -> &std::path::Path {
+        &self.engine
+    }
+
     fn command(&self) -> Command {
         let mut command = Command::new(&self.python);
         command.arg(&self.engine).kill_on_drop(true);

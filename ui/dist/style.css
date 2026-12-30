@@ -130,3 +130,7 @@ textarea{font:inherit;color:inherit;background:var(--panel);border:1px solid var
 .tools button{padding:4px 5px;font-size:12px;gap:4px}
 .tools hr{margin:0 3px}
 @media (max-width:1400px){.tools .word{display:none}}
+
+.menu{position:fixed;top:90px;right:12px;z-index:4;background:var(--panel);border:1px solid var(--border);border-radius:8px;
+box-shadow:0 10px 30px rgba(0,0,0,.25);display:flex;flex-direction:column;padding:6px;max-height:70vh;overflow:auto}
+.menu button{justify-content:flex-start;white-space:nowrap}

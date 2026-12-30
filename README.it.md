@@ -50,6 +50,9 @@ Due cose sono spente finché non le accendi:
   chiave viene dall'ambiente del server (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`); domande e dati letti vanno a quel
   servizio.
 
+`ppg-server --data DIR import SIGLA progetto.ppg --python ...` porta un progetto PPG esistente nel web (i suoi
+file vengono copiati, le foto collegate e solo lette).
+
 Non ci sono ancora: le finestre e i pannelli dei plugin, le azioni dell'assistente, Jarvis (voce) e gli strumenti
 meno comuni del desktop (nodi, turntable, ceramica, disegni sui prospetti, TIN, stampe).
 

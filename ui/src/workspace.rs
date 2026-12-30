@@ -86,6 +86,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
     let extras = RwSignal::new((false, false));
     let plugins = RwSignal::new(None::<Vec<(String, String)>>);
     let asking = RwSignal::new(false);
+    let menu = RwSignal::new(false);
     let typed = RwSignal::new((String::new(), String::new()));
     let show_log = RwSignal::new(false);
     let upload = NodeRef::<html::Input>::new();
@@ -484,6 +485,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
 
     let escape = window_event_listener(leptos::ev::keydown, move |e| {
         if e.key() == "Escape" {
+            menu.set(false);
             dialog.set(None);
             tool.set(Tool::Pan);
         }
@@ -664,6 +666,9 @@ pub fn Workspace(slug: String) -> impl IntoView {
                 <hr/>
                 {toolbar}
                 <hr/>
+                <button id="tools" title=t("Strumenti", "Tools") aria-haspopup="menu" aria-expanded=move || menu.get().to_string()
+                    disabled=move || locked.get() on:click=move |_| menu.update(|m| *m = !*m)>
+                    <Icon name="optimize" colour="slate"/><span class="word">{t("Strumenti", "Tools")}</span></button>
                 <button id="report" title="Report" disabled=move || locked.get() on:click=move |_| command.run(("report", json!({"language": if italian() { "it" } else { "en" }})))>
                     <Icon name="import" colour="indigo"/><span class="word">"Report"</span></button>
                 <Show when=move || extras.get().0>
@@ -674,6 +679,15 @@ pub fn Workspace(slug: String) -> impl IntoView {
                         <Icon name="account" colour="violet"/><span class="word">{t("Assistente", "Assistant")}</span></button>
                 </Show>
             </div>
+            <Show when=move || menu.get()>
+                <div class="menu" role="menu">
+                    {move || commands.get().into_iter().filter(|c| c.tool).map(|c| {
+                        let label = if italian() { c.it.clone() } else { c.en.clone() };
+                        let id = format!("tool-{}", c.id);
+                        view! { <button role="menuitem" id=id on:click=move |_| { menu.set(false); dialog.set(Some(c.clone())); }>{label}</button> }
+                    }).collect_view()}
+                </div>
+            </Show>
             <aside class="left">
                 <div class="tabs">
                     <button role="tab" class:on=move || side.get() == 0 on:click=move |_| side.set(0)>{t("Area di lavoro", "Workspace")}</button>

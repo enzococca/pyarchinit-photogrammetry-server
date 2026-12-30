@@ -9,6 +9,9 @@ pub struct Command {
     pub it: String,
     pub en: String,
     pub params: Vec<Param>,
+    /// Listed in the menu of tools.
+    #[serde(default)]
+    pub tool: bool,
 }
 
 #[derive(Clone, Deserialize, PartialEq)]

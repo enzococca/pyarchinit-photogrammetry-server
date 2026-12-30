@@ -49,6 +49,9 @@ Two things are off until you turn them on:
 * `serve --assistant claude|openai|local`: editors ask the assistant about the project; it only reads. The key comes
   from the server's environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`); questions and what it reads go to that service.
 
+`ppg-server --data DIR import SHORTNAME project.ppg --python ...` brings an existing PPG project into the web
+(its files are copied, its photos linked and only read).
+
 Not there yet: the plugins' own windows and panes, the assistant's actions, Jarvis (voice), and the desktop's less
 common tools (nodes editor, turntable, pottery, drawings on elevations, TIN, prints).
 

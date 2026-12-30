@@ -239,15 +239,34 @@ ARCHAEO = [
 ]
 
 
+# the tools of the menu Strumenti: id, Italian, English, parameters, function, how it is called
+TOOLS = [
+    ("classify", "Classifica la nuvola (terreno, vegetazione)", "Classify the cloud", [], archaeo.classify, "progress"),
+    ("clean", "Pulisci la nuvola densa", "Clean the dense cloud",
+     [number("neighbours", "Vicini", "Neighbours", 4, 200, 20), number("ratio", "Soglia (deviazioni)", "Threshold", 0.5, 10.0, 3.0)],
+     archaeo.clean, "progress"),
+    ("contours", "Curve di livello", "Contour lines",
+     [number("interval", "Equidistanza (m)", "Interval (m)", 0.001, 1000.0, 0.1), choice("format", "Formato", "Format", ["dxf", "gpkg", "geojson"])],
+     archaeo.contours, True),
+    ("tin", "TIN dal DEM", "TIN from the DEM", [choice("format", "Formato", "Format", ["dxf", "ply", "obj", "gpkg", "landxml"])],
+     archaeo.tin, "progress"),
+    ("volume", "Volumi", "Volumes", [number("plane", "Quota del piano (m, vuoto: punto più basso)", "Plane height (m)", -1e5, 1e5)],
+     archaeo.volume, True),
+    ("export", "Esporta", "Export", [choice("what", "Cosa", "What", list(archaeo.EXPORTS))], archaeo.export_product, True),
+]
+
+
 def schema():
     return ([{"id": i, "it": it, "en": en, "params": params, "hidden": False} for i, it, en, params, _ in COMMANDS]
+            + [{"id": i, "it": it, "en": en, "params": params, "hidden": True, "tool": True} for i, it, en, params, *_ in TOOLS]
             + [{"id": i, "it": i, "en": i, "params": params, "hidden": True} for i, params, *_ in EDITS + ARCHAEO])
 
 
 def every():
     """id -> (parameters, function, whether its required ones must be given)."""
     return {**{c[0]: (c[3], c[4], False, False) for c in COMMANDS}, **{e[0]: (e[1], e[2], True, False) for e in EDITS},
-            **{a[0]: (a[1], a[2], True, a[3]) for a in ARCHAEO}}
+            **{a[0]: (a[1], a[2], True, a[3]) for a in ARCHAEO},
+            **{t[0]: (t[3], t[4], False, t[5]) for t in TOOLS}}
 
 
 def values(params, given, required=False) -> dict:
@@ -359,6 +378,7 @@ def thumbnails(chunk, folder: Path) -> None:
             continue
         try:
             with Image.open(camera.image_path(base)) as image:
+                image.draft("RGB", (640, 640))
                 image.thumbnail((320, 320))
                 image.convert("RGB").save(target, quality=80)
         except OSError as error:
@@ -456,6 +476,35 @@ def run_outside(action, argv, say) -> int:
     return 0
 
 
+def import_project(argv, say) -> int:
+    """``import TARGET SOURCE [--site DIR] [--title T]``: for who runs the server, never from the web."""
+    from pyarchinit_photogrammetry.core.progress import Progress
+
+    target, source = Path(argv[1]), Path(argv[2])
+    title = argv[argv.index("--title") + 1] if "--title" in argv else source.stem
+    progress = Progress(lambda f, m: say({"type": "progress", "fraction": round(f, 4), "message": m}) if m else None)
+    try:
+        doc = archaeo.import_project(target, source, progress.sub(0.0, 0.3))
+        for k, chunk in enumerate(doc.chunks):
+            progress(0.3 + 0.4 * k / len(doc.chunks), f"thumbnails of {chunk.label}")
+            thumbnails(chunk, target.parent / "thumbs")
+        chunk = doc.chunk
+        progress(0.7, "plan and drawings")
+        archaeo.plan(chunk, target.parent)
+        for drawn in doc.chunks:
+            if archaeo.drawings_to_database(drawn, target.parent, title):
+                break
+        if "--site" in argv:
+            progress(0.75, "views (plan and 3D)")
+            site(doc, Path(argv[argv.index("--site") + 1]), title)
+        say({"type": "done", "result": status(target, doc)})
+        return 0
+    except Exception as error:
+        traceback.print_exc()
+        say({"type": "error", "message": str(error) or type(error).__name__})
+        return 2
+
+
 def main(argv) -> int:
     out = os.fdopen(os.dup(1), "w", encoding="utf-8")
     os.dup2(2, 1)  # C libraries print on file 1 too
@@ -468,6 +517,8 @@ def main(argv) -> int:
     if argv[:1] == ["commands"]:
         say(schema())
         return 0
+    if argv[:1] == ["import"]:
+        return import_project(argv, say)
     if argv[:1] == ["import-db"]:
         import pyarchinit_photogrammetry as ppg
 
@@ -554,7 +605,7 @@ def main(argv) -> int:
         thumbnails(doc.chunk, path.parent / "thumbs")  # for projects whose photos came without
         if argv[2] in ("dem", "ortho", "chunk_select", "chunk_remove", "chunk_add", "georef", "import_reference"):
             archaeo.plan(doc.chunk, path.parent)
-        if "--site" in argv and (argv[2] in {c[0] for c in COMMANDS} or argv[2].startswith("chunk_")):
+        if "--site" in argv and (argv[2] in {c[0] for c in COMMANDS} or argv[2] in ("classify", "clean") or argv[2].startswith("chunk_")):
             title = argv[argv.index("--title") + 1] if "--title" in argv else None
             site(doc, Path(argv[argv.index("--site") + 1]), title)
         say({"type": "done", "result": status(path, doc)})

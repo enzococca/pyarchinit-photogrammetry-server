@@ -21,6 +21,18 @@ struct Args {
 enum Command {
     /// Create an administrator (or set their new password); the password is asked.
     Admin { name: String },
+    /// Bring an existing PPG project (.ppg) into a new web project. Its files are copied into the data folder,
+    /// its photos stay where they are (linked, only read).
+    Import {
+        /// Short name of the new web project (lower case).
+        slug: String,
+        /// The .ppg file.
+        source: PathBuf,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long, default_value = if cfg!(windows) { "python" } else { "python3" })]
+        python: String,
+    },
     /// Start the server.
     Serve {
         #[arg(long, default_value = "127.0.0.1:8090")]
@@ -53,6 +65,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let store = Store::open(&args.data.join("ppg.db")).map_err(|e| format!("database: {e:?}"))?;
     match args.command {
+        Command::Import { slug, source, title, python } => {
+            let title = title.unwrap_or_else(|| slug.clone());
+            if store.project(&slug).is_none() {
+                store.create_project(&slug, &title).map_err(|e| format!("{e:?}"))?;
+            }
+            let jobs = ppg_server::jobs::Jobs::new(python.clone(), None, &args.data)?;
+            let done = std::process::Command::new(&python)
+                .arg(jobs.script())
+                .arg("import")
+                .arg(args.data.join("work").join(&slug).join("project.ppg"))
+                .arg(&source)
+                .arg("--site")
+                .arg(args.data.join("views").join(&slug))
+                .arg("--title")
+                .arg(&title)
+                .status()?;
+            if !done.success() {
+                return Err("the import did not finish: see the messages above".into());
+            }
+            println!("project {slug} ready");
+        }
         Command::Admin { name } => {
             let password = rpassword::prompt_password("Password (10 characters or more): ")?;
             if store.users().iter().any(|u| u.name == name && u.admin) {

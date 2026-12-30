@@ -2,9 +2,15 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import sqlite3
+import subprocess
+import sys
+import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 PLAN_SIDE = 4096
@@ -300,3 +306,132 @@ def summary(chunk, root: Path) -> dict | None:
         return {"site": site, "units": units, "polygons": polygons}
     except Exception as error:  # a database that cannot be read is said, the rest of the project is shown
         return {"site": "", "units": [], "polygons": [], "error": str(error).replace(str(root), "")}
+
+
+# ---------------------------------------------------------------------------- tools
+def classify(chunk, root: Path, v: dict, progress) -> None:
+    from pyarchinit_photogrammetry.ai.classify import classify_chunk
+
+    progress(0.1, "classifying")
+    classify_chunk(chunk)
+
+
+def clean(chunk, root: Path, v: dict, progress) -> None:
+    counts = chunk.clean_point_cloud(statistical=(int(v["neighbours"]), v["ratio"]), progress=progress)
+    progress(1.0, f"cleaned: {counts}")
+
+
+def _dem(chunk) -> Path:
+    path = chunk.product_path("dem")
+    if path is None or not path.is_file():
+        raise ValueError("build the DEM first")
+    return path
+
+
+def contours(chunk, root: Path, v: dict) -> None:
+    from pyarchinit_photogrammetry.archaeo.terrain import contours as trace, export_contours
+
+    lines = trace(_dem(chunk), v["interval"])
+    export_contours(lines, _fresh(root / "documents", "contours", "." + v["format"]), crs=chunk.crs)
+
+
+def tin(chunk, root: Path, v: dict, progress) -> None:
+    from pyarchinit_photogrammetry.engine.tin import build_tin, export
+
+    made = build_tin(chunk, source="dem", progress=progress)
+    suffix = ".xml" if v["format"] == "landxml" else "." + v["format"]
+    export(made, _fresh(root / "documents", "tin", suffix), crs=chunk.crs)
+
+
+def volume(chunk, root: Path, v: dict) -> None:
+    from pyarchinit_photogrammetry.archaeo.terrain import volume as measure
+
+    found = measure(_dem(chunk), reference=v.get("plane"))
+    text = "\n".join(f"{k}: {value}" for k, value in found.items())
+    plane = v.get("plane")
+    _fresh(root / "documents", "volume", ".txt").write_text(
+        f"reference: {'lowest point' if plane is None else f'plane at {plane} m'}\nvolumes in m3\n{text}\n", encoding="utf-8")
+
+
+# what, file suffix, how it is written
+EXPORTS = {
+    "cloud_las": (".las", lambda c, p: c.export_point_cloud(p)),
+    "cloud_ply": (".ply", lambda c, p: c.export_point_cloud(p)),
+    "model_obj": (".obj", lambda c, p: c.export_model(p)),
+    "model_glb": (".glb", lambda c, p: c.export_model(p)),
+    "dem_tif": (".tif", lambda c, p: c.export_dem(p)),
+    "ortho_tif": (".tif", lambda c, p: c.export_orthomosaic(p)),
+    "cameras": (".txt", lambda c, p: c.export_cameras(p)),
+    "reference_csv": (".csv", lambda c, p: c.export_reference(p)),
+}
+
+
+def export_product(chunk, root: Path, v: dict) -> None:
+    """One file in the documents; an export of several files goes in as a zip."""
+    what = v["what"]
+    suffix, write = EXPORTS[what]
+    stem = re.sub(r"[^A-Za-z0-9-]+", "_", chunk.label).strip("_") or "chunk"
+    with tempfile.TemporaryDirectory() as folder:
+        write(chunk, Path(folder) / f"{what}{suffix}")
+        made = [f for f in Path(folder).rglob("*") if f.is_file()]
+        if not made:
+            raise ValueError("nothing to export yet")
+        if len(made) == 1:
+            shutil.copy(made[0], _fresh(root / "documents", f"{stem}_{what}", made[0].suffix))
+        else:
+            with zipfile.ZipFile(_fresh(root / "documents", f"{stem}_{what}", ".zip"), "w", zipfile.ZIP_DEFLATED) as z:
+                for f in made:
+                    z.write(f, f.relative_to(folder).as_posix())
+
+
+# ---------------------------------------------------------------------------- an existing project
+def import_project(target: Path, source: Path, progress):
+    """A copy of the project ``source`` (file and files folder; cloned where the disk can) as ``target``. The
+    photos are not copied: a link to each in ``photos/`` and the project points there. ``source`` is only read."""
+    import pyarchinit_photogrammetry as ppg
+
+    if target.exists():
+        raise ValueError("this web project already has a project file: import into a new one")
+    source = source.resolve()
+    original = ppg.Document.open(source)
+    wanted = [(c.key, cam.key, cam.image_path(source.parent).resolve()) for c in original.chunks for cam in c.cameras]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    files, copied = source.with_name(source.name + ".files"), target.with_name(target.name + ".files")
+    progress(0.02, f"copying the project ({len(original.chunks)} chunks, {len(wanted)} photos)")
+    if files.is_dir():
+        clone = ["cp", "-Rc" if sys.platform == "darwin" else "-R", str(files), str(copied)]
+        if os.name == "nt" or subprocess.run(clone, capture_output=True).returncode:
+            shutil.copytree(files, copied, dirs_exist_ok=True)
+    shutil.copy(source, target)
+    doc = ppg.Document.open(target)
+    photos = target.parent / "photos"
+    photos.mkdir(exist_ok=True)
+    links = {}
+    for chunk_key, camera_key, path in wanted:
+        if path.is_file():
+            link = photos / f"{chunk_key}_{camera_key}_{re.sub(r'[^\w.-]', '_', path.name)}"
+            link.symlink_to(path)
+            links[chunk_key, camera_key] = f"./photos/{link.name}"
+    for chunk in doc.chunks:
+        for camera in chunk.cameras:
+            camera.path = links.get((chunk.key, camera.key), camera.path)
+    doc.save(target)
+    return doc
+
+
+def drawings_to_database(chunk, root: Path, site: str) -> int:
+    """The units drawn in the chunk, in a PyArchInit database of the web project (none yet)."""
+    from pyarchinit_photogrammetry.archaeo.stratigraphy import UnitPolygon
+
+    drawn = [UnitPolygon.from_dict(d) for d in (chunk.meta.get("drawings") or {}).get("units", [])]
+    drawn = [u for u in drawn if u.us]
+    if not drawn or database(root).exists():
+        return 0
+    create(chunk, root, {"site": _site_name(site)})
+    pa = _open(root)
+    for unit in drawn:
+        if pa.us_record(site, str(unit.area or "1"), str(unit.us), unit.tipo or "US") is None:
+            pa.create_us(site, str(unit.area or "1"), str(unit.us), unit.tipo or "US")
+        unit.sito, unit.area = site, str(unit.area or "1")
+    pa.publish_units(drawn, site, crs=chunk.crs, nome_doc=chunk.label)
+    return len(drawn)

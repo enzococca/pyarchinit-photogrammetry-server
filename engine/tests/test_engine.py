@@ -301,3 +301,33 @@ def test_publishing_twice_and_chunks_keep_their_own_files(project, tmp_path):
     step(ppg, "chunk_remove", chunk=status["chunks"][0]["key"])
     assert not list((ppg.parent / "thumbs").glob(f"{status['chunks'][0]['key']}_*"))
     assert not list((ppg.parent / "photos").glob("*.jpg")) if (ppg.parent / "photos").exists() else True
+
+
+def test_the_tools_classify_draw_contours_build_a_tin_measure_volumes_and_export(project, tmp_path):
+    ppg, _ = fresh(project, tmp_path)
+    step(ppg, "classify")
+    step(ppg, "clean", neighbours=20, ratio=3.0)
+    step(ppg, "dem")
+    step(ppg, "contours", interval=0.1, format="dxf")
+    step(ppg, "tin", format="landxml")
+    step(ppg, "volume")
+    for what in ("cloud_las", "model_obj", "dem_tif", "cameras", "reference_csv"):
+        status = step(ppg, "export", what=what)
+    names = " ".join(status["documents"])
+    for wanted in ("contours_1.dxf", "tin_1.xml", "volume_1.txt", ".las", ".zip", "dem_tif", "cameras", ".csv"):
+        assert wanted in names, (wanted, names)
+    assert "m3" in (ppg.parent / "documents" / "volume_1.txt").read_text()
+
+
+def test_an_existing_project_is_imported_with_its_photos_linked(project, tmp_path):
+    before = (project / "p.ppg").read_bytes()
+    target = tmp_path / "work" / "p2" / "project.ppg"
+    code, lines = run("import", target, project / "p.ppg", "--site", tmp_path / "views", "--title", "Importato")
+    assert code == 0, lines[-3:]
+    status = lines[-1]["result"]
+    assert status["photos"] == 20 and status["plan"] and (tmp_path / "views" / "index.html").is_file()
+    first = status["cameras"][0]
+    link = target.parent / "photos" / first["file"]
+    assert link.is_symlink() and link.resolve().is_file() and (target.parent / "thumbs" / first["thumb"]).is_file()
+    assert (project / "p.ppg").read_bytes() == before, "the source is only read"
+    assert run("import", target, project / "p.ppg")[0] == 2, "never over a project"
