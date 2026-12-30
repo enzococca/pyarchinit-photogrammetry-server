@@ -5,6 +5,7 @@ mod layers;
 mod split;
 mod photo;
 mod plan;
+mod plugins;
 mod units;
 mod workspace;
 

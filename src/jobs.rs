@@ -133,6 +133,11 @@ impl Jobs {
         self.ask(&["importable".into(), folder.into()]).await
     }
 
+    pub async fn plugin_form(&self, name: &str) -> Option<Value> {
+        let _one = self.asking.lock().await;
+        self.ask(&["plugin-form".into(), name.into()]).await
+    }
+
     pub async fn plugins(&self) -> Option<Value> {
         let _one = self.asking.lock().await;
         self.ask(&["plugins".into()]).await

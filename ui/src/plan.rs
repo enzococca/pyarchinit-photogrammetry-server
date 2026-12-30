@@ -2,7 +2,7 @@
 use leptos::prelude::*;
 use serde_json::{json, Value};
 
-use crate::api::{t, Plan, PyArchInit};
+use crate::api::{t, Drawing as Free, Plan, PyArchInit};
 use crate::photo::Canvas;
 use crate::Icon;
 
@@ -11,6 +11,11 @@ enum Drawing {
     Nothing,
     Unit,
     Section,
+    Line,
+    Polygon,
+    Point,
+    Spot,
+    Crop,
 }
 
 #[component]
@@ -18,6 +23,7 @@ pub fn PlanView(
     url: String,
     plan: Plan,
     database: Signal<Option<PyArchInit>>,
+    free: Signal<Vec<Free>>,
     /// Layers switched off in the Layer panel.
     hidden: RwSignal<std::collections::HashSet<String>>,
     locked: Signal<bool>,
@@ -27,17 +33,33 @@ pub fn PlanView(
     let drawing = RwSignal::new(Drawing::Nothing);
     let points = RwSignal::new(Vec::<[f64; 2]>::new());
     let unit = StoredValue::new(("1".to_string(), String::new(), "US".to_string()));
+    let title = StoredValue::new(String::new());
 
     let start = move |what: Drawing| {
         unit.set_value(("1".to_string(), String::new(), "US".to_string())); // as the fields show
+        title.set_value(String::new());
         points.set(Vec::new());
         drawing.set(what);
     };
     let click = Callback::new(move |(px, py): (f64, f64)| {
         points.update(|p| p.push(plan.world(px, py)));
-        if drawing.get_untracked() == Drawing::Section && points.with_untracked(|p| p.len() == 2) {
-            run.run(("section", json!({"points": points.get_untracked()})));
-            start(Drawing::Nothing);
+        let n = points.with_untracked(Vec::len);
+        match drawing.get_untracked() {
+            Drawing::Section if n == 2 => {
+                run.run(("section", json!({"points": points.get_untracked()})));
+                start(Drawing::Nothing);
+            }
+            // one click is enough: sent twice because a command takes at least two points
+            Drawing::Point | Drawing::Spot => {
+                let at = points.get_untracked()[n - 1];
+                if drawing.get_untracked() == Drawing::Spot {
+                    run.run(("spot", json!({"points": [at, at]})));
+                } else {
+                    run.run(("free_add", json!({"kind": "point", "title": title.get_value(), "points": [at, at]})));
+                }
+                points.set(Vec::new());
+            }
+            _ => {}
         }
     });
     let save = move |_| {
@@ -48,6 +70,20 @@ pub fn PlanView(
             return;
         }
         run.run(("pa_draw", json!({"area": area.trim(), "us": us.trim(), "tipo": tipo, "points": drawn})));
+        start(Drawing::Nothing);
+    };
+    let finish = move |what: &'static str| {
+        let drawn = points.get_untracked();
+        let needed = if drawing.get_untracked() == Drawing::Line { 2 } else { 3 };
+        if drawn.len() < needed {
+            note.set(t("Servono più punti.", "More points are needed.").into());
+            return;
+        }
+        match drawing.get_untracked() {
+            Drawing::Line => run.run(("free_add", json!({"kind": "line", "title": title.get_value(), "points": drawn}))),
+            Drawing::Polygon => run.run(("free_add", json!({"kind": "polygon", "title": title.get_value(), "points": drawn}))),
+            _ => run.run(("crop", json!({"points": drawn, "what": what}))),
+        }
         start(Drawing::Nothing);
     };
     let overlay = Callback::new(move |k: f64| {
@@ -82,9 +118,22 @@ pub fn PlanView(
                 })}
             }
         }).collect_view();
+        let drawn = free.get().into_iter().filter(|d| !off.contains(&crate::layers::free_key(&d.id))).map(|d| {
+            let (x, y) = d.points.first().map(|w| plan.pixel(*w)).unwrap_or_default();
+            let shape = match d.kind.as_str() {
+                "line" => view! { <polyline points=path(&d.points) fill="none" stroke="#00e676" stroke-width=2.0 * k></polyline> }.into_any(),
+                "polygon" => view! { <polygon points=path(&d.points) fill="#00e676" fill-opacity="0.12" stroke="#00e676" stroke-width=2.0 * k></polygon> }.into_any(),
+                _ => view! { <circle cx=x cy=y r=4.0 * k fill="#00e676" stroke="#000" stroke-width=k></circle> }.into_any(),
+            };
+            view! {
+                {shape}
+                {labels.then(|| view! { <text x=x + 7.0 * k y=y - 6.0 * k fill="#c8ffd9" stroke="#000" stroke-width=3.0 * k paint-order="stroke" font-size=13.0 * k>{d.name.clone()}</text> })}
+            }
+        }).collect_view();
         let draft = points.get();
         view! {
             {units}
+            {drawn}
             <polyline points=path(&draft) fill="none" stroke="#00e5ff" stroke-width=2.0 * k></polyline>
             {draft.iter().map(|w| { let (x, y) = plan.pixel(*w); view! { <circle cx=x cy=y r=4.0 * k fill="#00e5ff"></circle> } }).collect_view()}
         }.into_any()
@@ -96,10 +145,19 @@ pub fn PlanView(
                 on:click=move |_| start(Drawing::Unit)><Icon name="add" colour="red"/>{t("Disegna US", "Draw unit")}</button>
             <button class="plain" id="draw-section" disabled=locked class:on=move || drawing.get() == Drawing::Section
                 on:click=move |_| start(Drawing::Section)><Icon name="measure" colour="indigo"/>{t("Sezione", "Section")}</button>
+            {[(Drawing::Line, "draw-line", "Linea", "Line"), (Drawing::Polygon, "draw-polygon", "Poligono", "Polygon"),
+              (Drawing::Point, "draw-point", "Punto", "Point"), (Drawing::Spot, "draw-spot", "Quota", "Spot height"),
+              (Drawing::Crop, "draw-crop", "Ritaglia", "Crop")].into_iter().map(|(what, id, it, en)| view! {
+                <button class="plain" id=id disabled=locked class:on=move || drawing.get() == what on:click=move |_| start(what)>{t(it, en)}</button>
+            }).collect_view()}
             <span class="grow dim">{move || match drawing.get() {
                 Drawing::Nothing => t("Trascina per spostare, rotella per lo zoom.", "Drag to move, wheel to zoom."),
                 Drawing::Unit => t("Clicca i vertici, poi Salva.", "Click the corners, then Save."),
                 Drawing::Section => t("Clicca i due estremi della sezione.", "Click the two ends of the section."),
+                Drawing::Line | Drawing::Polygon => t("Clicca i vertici, poi Salva.", "Click the vertices, then Save."),
+                Drawing::Point => t("Clicca il punto.", "Click the point."),
+                Drawing::Spot => t("Clicca dove vuoi la quota.", "Click where the height is wanted."),
+                Drawing::Crop => t("Disegna la zona da tenere, poi scegli cosa ritagliare.", "Draw what to keep, then choose what to crop."),
             }}</span>
             <Show when=move || drawing.get() == Drawing::Unit>
                 <span>"Area"</span><input size="3" value="1" aria-label="Area" on:input=move |e| unit.update_value(|u| u.0 = event_target_value(&e))/>
@@ -107,6 +165,16 @@ pub fn PlanView(
                 <input size="5" id="unit-number" placeholder="US" aria-label=t("Numero US", "Unit number") on:input=move |e| unit.update_value(|u| u.1 = event_target_value(&e))/>
                 <button class="plain" on:click=move |_| points.update(|p| { p.pop(); })>{t("Indietro", "Back")}</button>
                 <button class="primary" id="unit-save" on:click=save>{t("Salva", "Save")}</button>
+            </Show>
+            <Show when=move || matches!(drawing.get(), Drawing::Line | Drawing::Polygon | Drawing::Point)>
+                <input size="10" placeholder=t("nome", "name") aria-label=t("Nome del disegno", "Name of the drawing") on:input=move |e| title.set_value(event_target_value(&e))/>
+            </Show>
+            <Show when=move || matches!(drawing.get(), Drawing::Line | Drawing::Polygon)>
+                <button class="primary" id="shape-save" on:click=move |_| finish("")>{t("Salva", "Save")}</button>
+            </Show>
+            <Show when=move || drawing.get() == Drawing::Crop>
+                <button class="plain" on:click=move |_| finish("point_cloud")>{t("Ritaglia la nuvola", "Crop the cloud")}</button>
+                <button class="plain" on:click=move |_| finish("model")>{t("Ritaglia il modello", "Crop the model")}</button>
             </Show>
             <Show when=move || drawing.get() != Drawing::Nothing>
                 <button class="plain" on:click=move |_| start(Drawing::Nothing)>{t("Annulla", "Cancel")}</button>

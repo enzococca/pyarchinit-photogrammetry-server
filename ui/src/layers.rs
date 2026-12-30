@@ -2,9 +2,9 @@
 use std::collections::HashSet;
 
 use leptos::prelude::*;
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use crate::api::{t, PyArchInit};
+use crate::api::{t, Drawing, PyArchInit};
 use crate::Icon;
 
 /// The key of the labels in the set of what is hidden.
@@ -14,8 +14,13 @@ pub fn key(area: &str, us: &str, tipo: &str) -> String {
     format!("{tipo}|{area}|{us}")
 }
 
+pub fn free_key(id: &str) -> String {
+    format!("free|{id}")
+}
+
 #[component]
 pub fn Layers(
+    free: Signal<Vec<Drawing>>,
     database: Signal<Option<PyArchInit>>,
     hidden: RwSignal<HashSet<String>>,
     locked: Signal<bool>,
@@ -23,7 +28,6 @@ pub fn Layers(
     /// Bring the drawing into view.
     show: Callback<()>,
 ) -> impl IntoView {
-    let _ = (locked, run);
     let selected = RwSignal::new(None::<String>);
     let tick = move |name: String| {
         let on = { let name = name.clone(); move || !hidden.get().contains(&name) };
@@ -44,7 +48,7 @@ pub fn Layers(
                     names.push(one);
                 }
             }
-            if names.is_empty() {
+            if names.is_empty() && free.get().is_empty() {
                 return view! { <p class="dim">{t("Nessun disegno su questo chunk: usa Disegna US nella scheda Disegno.", "Nothing drawn on this chunk: use Draw unit in the Drawing tab.")}</p> }.into_any();
             }
             let every: Vec<String> = names.iter().map(|(a, u, k)| key(a, u, k)).collect();
@@ -53,6 +57,7 @@ pub fn Layers(
                 let name = key(area, us, tipo);
                 let parts = polygons.iter().filter(|p| &p.area == area && &p.us == us && &p.tipo == tipo).count();
                 let label = format!("{tipo} {us}");
+                let gids: Vec<i64> = polygons.iter().filter(|p| &p.area == area && &p.us == us && &p.tipo == tipo).map(|p| p.gid).collect();
                 let chosen = { let name = name.clone(); move || selected.get().as_ref() == Some(&name) };
                 let pick = { let name = name.clone(); move |_| { selected.set(Some(name.clone())); show.run(()); } };
                 view! {
@@ -60,6 +65,8 @@ pub fn Layers(
                         <td>{tick(name)}</td>
                         <td><button on:click=pick><Icon name="mesh" colour="red"/>{label}</button></td>
                         <td class="num dim">{(parts > 1).then(|| format!("{parts} {}", t("parti", "parts")))}</td>
+                        <td>{gids.into_iter().take(1).map(|gid| view! { <button title=t("Cancella il disegno (la scheda resta)", "Delete the drawing (the form stays)") disabled=locked
+                            on:click=move |_| run.run(("pa_erase", json!({"gid": gid})))><Icon name="delete" colour="red"/></button> }).collect_view()}</td>
                     </tr>
                 }
             }).collect_view();
@@ -83,6 +90,20 @@ pub fn Layers(
                     <label class="tick">{tick(LABELS.to_string())}{t("Etichette", "Labels")}</label>
                 </div>
                 <table><tbody>{rows}</tbody></table>
+                {move || {
+                    let drawn = free.get();
+                    (!drawn.is_empty()).then(|| view! {
+                        <p><b>{t("Disegno libero", "Free drawing")}</b></p>
+                        <table><tbody>{drawn.into_iter().map(|d| {
+                            let id = d.id.clone();
+                            let kind = match d.kind.as_str() { "line" => t("linea", "line"), "polygon" => t("poligono", "polygon"), _ => t("punto", "point") };
+                            view! {
+                                <tr><td>{tick(free_key(&d.id))}</td><td>{d.name.clone()}</td><td class="dim">{kind}</td>
+                                    <td><button title=t("Cancella", "Delete") disabled=locked on:click=move |_| run.run(("free_remove", json!({"id": id})))><Icon name="delete" colour="red"/></button></td></tr>
+                            }
+                        }).collect_view()}</tbody></table>
+                    })
+                }}
                 {attributes}
             }.into_any()
         }}

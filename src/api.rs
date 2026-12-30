@@ -44,6 +44,7 @@ pub(crate) fn routes() -> Router<Arc<App>> {
         .route("/app/api/p/{slug}/layers.geojson", get(layers))
         .route("/api/projects/{slug}/layers.geojson", get(token_layers))
         .route("/app/api/plugins", get(plugins))
+        .route("/app/api/plugins/{name}/form", get(plugin_form))
         .route("/app/api/p/{slug}/plugin", post(plugin))
         .route("/app/api/p/{slug}/ask", post(ask))
         .route("/app/api/p/{slug}/database", get(database).put(put_database).layer(DefaultBodyLimit::disable()))
@@ -464,4 +465,13 @@ async fn token_layers(State(app): Shared, Path(slug): Path<String>, headers: Hea
     let user = app.store.by_token(token).ok_or(StatusCode::UNAUTHORIZED)?;
     app.store.role(&user, &slug).ok_or(StatusCode::NOT_FOUND)?;
     send_layers(&app, &slug).await
+}
+
+async fn plugin_form(State(app): Shared, Path(name): Path<String>, headers: HeaderMap) -> Answer<Json<Value>> {
+    plugin_user(&app, &headers)?;
+    let fine = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c));
+    if !fine {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    app.jobs.plugin_form(&name).await.map(Json).ok_or(StatusCode::NOT_FOUND)
 }

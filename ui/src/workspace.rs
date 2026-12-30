@@ -16,6 +16,7 @@ use crate::plan::PlanView;
 use crate::units::{Matrix, Units};
 use crate::layers::Layers;
 use crate::split::{stored, Split};
+use crate::plugins::PluginForm;
 use crate::Icon;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -166,6 +167,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
     let editor = Memo::new(move |_| project.with(|p| p.as_ref().is_some_and(|p| p.role == "editor")));
     let running = Memo::new(move |_| job.with(|j| j.running));
     let locked = Signal::derive(move || !editor.get() || running.get());
+    let free = Signal::derive(move || project.with(|p| p.as_ref().map(|p| p.status.drawings.clone()).unwrap_or_default()));
     let database = Signal::derive(move || project.with(|p| p.as_ref().and_then(|p| p.status.pyarchinit.clone())));
     let started = move |command: String, result: Result<gloo_net::http::Response, gloo_net::Error>| match result {
         Ok(r) if r.ok() => {
@@ -178,8 +180,9 @@ pub fn Workspace(slug: String) -> impl IntoView {
     // every change of the project is a command of the engine, a step or an edit by hand
     let run = move |id: &'static str, mut params: Value| {
         const ON_CHUNK: [&str; 8] = ["marker_add", "marker_place", "marker_unplace", "marker_reference", "marker_remove", "scalebar", "section", "pa_draw"];
+        const MORE_ON_CHUNK: [&str; 5] = ["free_add", "spot", "free_remove", "crop", "photo_enable"];
         let active = project.with_untracked(|p| p.as_ref().and_then(|p| p.status.chunks.iter().find(|c| c.active).map(|c| c.key)));
-        if let (true, Some(chunk), Some(map)) = (ON_CHUNK.contains(&id), active, params.as_object_mut()) {
+        if let (true, Some(chunk), Some(map)) = (ON_CHUNK.contains(&id) || MORE_ON_CHUNK.contains(&id), active, params.as_object_mut()) {
             map.insert("chunk".into(), json!(chunk));
         }
         spawn_local(async move {
@@ -237,10 +240,13 @@ pub fn Workspace(slug: String) -> impl IntoView {
         "upload" => t("Carico le foto", "Uploading the photos").to_string(),
         "add" => t("Leggo le foto", "Reading the photos").to_string(),
         "" => String::new(),
-        _ if id.starts_with("marker") || id.starts_with("pa_") || id.starts_with("chunk") || id == "scalebar" || id == "import_reference" => t("Salvo", "Saving").to_string(),
+        _ if id.starts_with("marker") || id.starts_with("pa_") || id.starts_with("free_") || id == "spot" || id == "photo_enable" || id == "scalebar" || id == "import_reference" => t("Salvo", "Saving").to_string(),
         "section" => t("Sezione", "Section").to_string(),
         "report" => "Report".to_string(),
         "batch" => "Batch".to_string(),
+        "undo" => t("Annulla", "Undo").to_string(),
+        "chunk_align" => t("Allineo i chunk", "Aligning the chunks").to_string(),
+        "chunk_merge" => t("Unisco i chunk", "Merging the chunks").to_string(),
         "import" | "import_project" => t("Importo il progetto", "Importing the project").to_string(),
         "plugin" => "Plugin".to_string(),
         "ask" => t("Assistente", "Assistant").to_string(),
@@ -335,6 +341,20 @@ pub fn Workspace(slug: String) -> impl IntoView {
                     camera.set(None);
                     command.run(("chunk_add", json!({"label": format!("Chunk {n}")})));
                 }><Icon name="plus"/>{t("Nuovo chunk", "New chunk")}</button> })}
+                {(can && p.status.chunks.len() > 1).then(|| {
+                    let reference = p.status.chunks.iter().find(|c| c.active).map_or(0, |c| c.key);
+                    let align = move |method: &'static str| command.run(("chunk_align", json!({"reference": reference, "method": method})));
+                    view! {
+                        <p><b>{t("Unire più chunk", "Several chunks")}</b></p>
+                        <div class="form">
+                            <span class="dim">{t("Allinea gli altri a questo:", "Align the others to this one:")}</span>
+                            <button class="plain" id="align-markers" on:click=move |_| align("markers")>{t("per marker", "by markers")}</button>
+                            <button class="plain" on:click=move |_| align("points")>{t("per punti", "by points")}</button>
+                            <button class="plain" on:click=move |_| align("cameras")>{t("per camere", "by cameras")}</button>
+                            <button class="plain" id="merge" on:click=move |_| command.run(("chunk_merge", json!({"label": t("Uniti", "Merged")})))>{t("Unisci chunk", "Merge chunks")}</button>
+                        </div>
+                    }
+                })}
                 {(!p.status.documents.is_empty()).then(|| view! {
                     <p><b>{t("Documenti", "Documents")}</b></p>
                     {p.status.documents.iter().map(|d| view! {
@@ -479,6 +499,9 @@ pub fn Workspace(slug: String) -> impl IntoView {
                     Tool::New => t("Clicca sul punto del nuovo marker.", "Click where the new marker is."),
                     Tool::Place(_) => t("Clicca dov'è il marker scelto; cambia foto e ripeti.", "Click where the chosen marker is; change photo and repeat."),
                 }}</span>
+                <label class="tick"><input type="checkbox" disabled=locked
+                    prop:checked=move || project.with(|p| p.as_ref().and_then(|p| p.status.cameras.iter().find(|c| c.key == cam)).is_none_or(|c| c.enabled))
+                    on:change=move |e| command.run(("photo_enable", json!({"camera": cam, "on": event_target_checked(&e)})))/>{t("Foto attiva", "Photo enabled")}</label>
                 <button class="plain" disabled=move || !editor.get() class:on=move || tool.get() == Tool::New
                     on:click=move |_| tool.set(Tool::New)><Icon name="add" colour="indigo"/>{t("Nuovo marker", "New marker")}</button>
                 {move || match tool.get() {
@@ -506,7 +529,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
     let plan = Memo::new(move |_| project.with(|p| p.as_ref().and_then(|p| p.status.plan.map(|plan| (plan, p.view)))));
     let draw_area = move || match plan.get() {
         Some((plan, version)) => view! {
-            <PlanView url=format!("{}/plan.png?v={version}", base.get_value()) plan=plan database=database hidden=hidden locked=locked run=command note=note/>
+            <PlanView url=format!("{}/plan.png?v={version}", base.get_value()) plan=plan database=database free=free hidden=hidden locked=locked run=command note=note/>
         }.into_any(),
         None => view! { <div class="stage">{empty("ortho", t("Per disegnare serve un DEM o un'ortofoto.", "A DEM or an orthomosaic is needed to draw on."))}</div> }.into_any(),
     };
@@ -560,28 +583,8 @@ pub fn Workspace(slug: String) -> impl IntoView {
             }.into_any());
         }
         let all = plugins.get()?;
-        let chosen = StoredValue::new(all.first().map(|p| p.0.clone()).unwrap_or_default());
-        Some(view! {
-            <div class="shade">
-                <div class="dialog big" role="dialog" aria-modal="true" aria-label="Plugin">
-                    <h2>"Plugin"</h2>
-                    <p class="dim">{t("I comandi dei plugin installati sul server, eseguiti nella cartella del progetto (project.ppg). Scrivi --help negli argomenti per la guida.",
-                        "The commands of the plugins installed on the server, run in the project's folder (project.ppg). Type --help in the arguments for the guide.")}</p>
-                    <label>{t("Comando", "Command")}<select on:change=move |e| chosen.set_value(event_target_value(&e))>
-                        {all.iter().map(|(name, help)| view! { <option value=name.clone() title=help.clone()>{name.clone()}</option> }).collect_view()}
-                    </select></label>
-                    <label>{t("Argomenti", "Arguments")}<input type="text" placeholder="list project.ppg" on:input=move |e| typed.update_untracked(|v| v.1 = event_target_value(&e))/></label>
-                    <div class="end">
-                        <button class="plain" on:click=move |_| plugins.set(None)>{t("Chiudi", "Close")}</button>
-                        <button class="primary" on:click=move |_| {
-                            let args: Vec<String> = typed.get_untracked().1.split_whitespace().map(String::from).collect();
-                            outside("plugin", json!({"name": chosen.get_value(), "args": args}));
-                            plugins.set(None);
-                        }>{t("Avvia", "Start")}</button>
-                    </div>
-                </div>
-            </div>
-        }.into_any())
+        Some(view! { <PluginForm all=all close=Callback::new(move |()| plugins.set(None)) note=note
+            start=Callback::new(move |body: Value| { outside("plugin", body); plugins.set(None); })/> }.into_any())
     };
 
     let chosen_steps = StoredValue::new((HashSet::<String>::new(), false));
@@ -755,6 +758,10 @@ pub fn Workspace(slug: String) -> impl IntoView {
                 <hr/>
                 {toolbar}
                 <hr/>
+                <button id="undo" title=t("Annulla l'ultima modifica a mano", "Undo the last edit by hand")
+                    disabled=move || locked.get() || !project.with(|p| p.as_ref().is_some_and(|p| p.status.undo))
+                    on:click=move |_| command.run(("undo", json!({})))>
+                    <Icon name="chevron" colour="slate"/><span class="word">{t("Annulla", "Undo")}</span></button>
                 <button id="tools" title=t("Strumenti", "Tools") aria-haspopup="menu" aria-expanded=move || menu.get().to_string()
                     disabled=move || locked.get() on:click=move |_| menu.update(|m| *m = !*m)>
                     <Icon name="optimize" colour="slate"/><span class="word">{t("Strumenti", "Tools")}</span></button>
@@ -802,7 +809,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
                     {move || if side.get() == 1 { reference_panel().into_any() } else { tree().into_any() }}
                 </div>
                 <div class="scroll" style:display=move || if side.get() == 2 { "block" } else { "none" }>
-                    <Layers database=database hidden=hidden locked=locked run=command show=Callback::new(move |()| tab.set(Tab::Draw))/>
+                    <Layers free=free database=database hidden=hidden locked=locked run=command show=Callback::new(move |()| tab.set(Tab::Draw))/>
                 </div>
                 <div class="scroll" style:display=move || if side.get() == 3 { "block" } else { "none" }>
                     <Units base=base.get_value() database=database locked=locked run=command note=note changed=Callback::new(move |()| reload()) matrix=matrix/>

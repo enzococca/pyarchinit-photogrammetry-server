@@ -279,3 +279,11 @@ async fn importing_is_for_administrators_and_live_layers_take_a_token() {
     assert_eq!(s.get("vera", "/app/api/p/tell/layers.geojson").await.0, StatusCode::OK);
     assert_eq!(s.get("out", "/app/api/p/tell/layers.geojson").await.0, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn plugin_forms_are_for_administrators_who_run_them() {
+    let s = server_with(true);
+    assert_eq!(s.get("edi", "/app/api/plugins/demo/form").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(s.get("root", "/app/api/plugins/demo/form").await.1["commands"][0]["name"], "list");
+    assert_eq!(s.get("root", "/app/api/plugins/..%2Fx/form").await.0, StatusCode::NOT_FOUND);
+}

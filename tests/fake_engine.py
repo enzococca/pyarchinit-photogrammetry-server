@@ -9,7 +9,9 @@ def say(message):
     print(json.dumps(message), flush=True)
 
 
-if sys.argv[1] == "importable":
+if sys.argv[1] == "plugin-form":
+    say({"description": "", "arguments": [], "commands": [{"name": "list", "help": "", "arguments": []}]})
+elif sys.argv[1] == "importable":
     say(["scavo.ppg"])
 elif sys.argv[1] == "import-db":
     project, upload = Path(sys.argv[2]), Path(sys.argv[3])

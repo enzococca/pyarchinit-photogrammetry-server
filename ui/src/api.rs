@@ -60,6 +60,23 @@ pub struct Status {
     pub documents: Vec<String>,
     pub plan: Option<Plan>,
     pub pyarchinit: Option<PyArchInit>,
+    #[serde(default)]
+    pub drawings: Vec<Drawing>,
+    #[serde(default)]
+    pub undo: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A free drawing of the chunk: a line, a polygon, a point.
+#[derive(Clone, Deserialize)]
+pub struct Drawing {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub points: Vec<[f64; 2]>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -124,6 +141,8 @@ impl Unit {
 
 #[derive(Clone, Deserialize)]
 pub struct Polygon {
+    #[serde(default)]
+    pub gid: i64,
     pub us: String,
     pub area: String,
     pub tipo: String,
@@ -139,6 +158,8 @@ pub struct Camera {
     pub aligned: bool,
     #[serde(default)]
     pub thumb: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
 }
 
 #[derive(Clone, Deserialize)]
