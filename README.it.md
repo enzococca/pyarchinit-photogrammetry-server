@@ -36,10 +36,11 @@ Con un altro proxy conserva l'intestazione `Host` e consenti richieste grandi.
 
 Il server calcola con [pyarchinit-photogrammetry](https://github.com/enzococca/pyarchinit-photogrammetry)
 installato sulla stessa macchina: indica il suo Python con `serve --python /percorso/python`. In un progetto il
-redattore aggiunge le foto, lancia allineamento, nuvola densa, modello, texture, DEM e ortofoto con avanzamento e
-annullamento, apre le viste e scarica i risultati. Si esegue un calcolo alla volta. Non ci sono ancora: marker e
-punti di controllo (quindi senza GPS i risultati non sono in scala), misure sulle foto, stratigrafia, PyArchInit,
-plugin.
+redattore aggiunge le foto, rileva i target o posiziona i marker sulle foto, dà le coordinate (a mano o da CSV) e le
+barre di scala, georeferenzia, lancia allineamento, nuvola densa, modello, texture, DEM e ortofoto con avanzamento e
+annullamento, guarda le viste (pianta e 3D, con distanze e aree) e scarica i risultati. Si esegue un calcolo alla
+volta. Non ci sono ancora: più chunk, stratigrafia (disegno delle US), PyArchInit, sezioni, report, plugin,
+assistente.
 
 L'interfaccia è in `ui/` (Rust, Leptos). I file compilati sono in `ui/dist`; per ricompilarli:
 `rustup target add wasm32-unknown-unknown`, `cargo install trunk --version 0.21.14`, `cd ui && trunk build --release`.

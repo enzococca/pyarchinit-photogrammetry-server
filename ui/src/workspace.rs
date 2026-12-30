@@ -107,10 +107,22 @@ pub fn Workspace(slug: String) -> impl IntoView {
     });
     let alive = StoredValue::new(true);
     spawn_local(async move {
+        let mut idle = 0;
         loop {
             TimeoutFuture::new(700).await;
             if alive.try_get_value().is_none() {
                 break;
+            }
+            idle += 1;
+            // someone else may have started a step: looked at now and then
+            if !job.get_untracked().running && idle % 7 == 0 {
+                if let Ok(now) = fetch::<Job>(&format!("{}/job", base.get_value())).await {
+                    let before = job.get_untracked();
+                    if now.running || now.command != before.command || now.outcome != before.outcome {
+                        job.set(now);
+                        reload();
+                    }
+                }
             }
             if job.get_untracked().running {
                 if let Ok(now) = fetch::<Job>(&format!("{}/job", base.get_value())).await {
@@ -220,7 +232,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
                     disabled=move || running.get() || lack.is_some() || !editor.get()
                     on:click=move |_| dialog.set(command.clone())>
                     <Icon name=icon colour=colour/>
-                    {(*id == "align" || *id == "dense").then(|| label.clone())}
+                    <span class="word">{label.clone()}</span>
                 </button>
             }.into_any()
         }).collect_view()
@@ -278,12 +290,28 @@ pub fn Workspace(slug: String) -> impl IntoView {
         });
     };
 
+    let csv = NodeRef::<html::Input>::new();
     let bar = RwSignal::new((None::<u64>, None::<u64>, String::new()));
     let reference_panel = move || {
         let all: Vec<Marker> = markers.get();
         let locked = !editor.get() || running.get();
         let rows = all.iter().map(|m| {
             let key = m.key;
+            let chosen = move || tool.get() == Tool::Place(key);
+            view! {
+                <tr class:sel=chosen>
+                    <td><button title=t("Scegli il marker: coordinate qui sotto, posizione sulle foto", "Choose the marker: coordinates below, position on the photos")
+                        on:click=move |_| tool.set(Tool::Place(key))><Icon name="marker" colour="indigo"/>{m.label.clone()}</button></td>
+                    <td class="num">{m.projections.len()}</td>
+                    <td class="num">{if m.reference.is_some() { if m.check { t("controllo", "check") } else { "XYZ" } } else { "" }}</td>
+                    <td class="num">{m.error.map(|e| format!("{e:.3}"))}</td>
+                </tr>
+            }
+        }).collect_view();
+        let list = StoredValue::new(all.clone());
+        let editor_of_marker = move || {
+            let Tool::Place(key) = tool.get() else { return None };
+            let m = list.get_value().into_iter().find(|m| m.key == key)?;
             let check = m.check;
             let typed = StoredValue::new(m.reference.map_or([String::new(), String::new(), String::new()], |r| r.map(|v| v.to_string())));
             let save = move |check: bool| {
@@ -293,36 +321,40 @@ pub fn Workspace(slug: String) -> impl IntoView {
                     run("marker_reference", json!({"marker": key, "x": v[0], "y": v[1], "z": v[2], "check": check}));
                 }
             };
-            let cell = move |k: usize, label: &'static str| view! {
-                <td><input type="text" inputmode="decimal" aria-label=label disabled=locked value=typed.get_value()[k].clone()
+            let field = move |k: usize, label: &'static str| view! {
+                <label class="field">{label}<input type="text" inputmode="decimal" disabled=locked value=typed.get_value()[k].clone()
                     on:input=move |e| typed.update_value(|t| t[k] = event_target_value(&e))
-                    on:change=move |_| save(check)/></td>
+                    on:change=move |_| save(check)/></label>
             };
-            view! {
-                <tr class:sel=move || tool.get() == Tool::Place(key)>
-                    <td><button title=t("Posizionalo sulle foto", "Place it on the photos") disabled=locked
-                        on:click=move |_| { tool.set(Tool::Place(key)); tab.set(Tab::Photo); }>{m.label.clone()}</button></td>
-                    {cell(0, "X")}{cell(1, "Y")}{cell(2, "Z")}
-                    <td><input type="checkbox" title=t("Punto di controllo (non usato)", "Check point (not used)") disabled=locked checked=check
-                        on:change=move |e| save(event_target_checked(&e))/></td>
-                    <td class="dim">{m.error.map(|e| format!("{e:.3}"))}</td>
-                    <td><button title=t("Elimina il marker", "Delete the marker") disabled=locked
-                        on:click=move |_| run("marker_remove", json!({"marker": key}))><Icon name="delete" colour="red"/></button></td>
-                </tr>
-            }
-        }).collect_view();
+            Some(view! {
+                <div class="chosen">
+                    <b>{m.label.clone()}</b>
+                    {field(0, "X")}{field(1, "Y")}{field(2, "Z")}
+                    <label class="tick"><input type="checkbox" disabled=locked checked=check on:change=move |e| save(event_target_checked(&e))/>
+                        {t("Punto di controllo (non usato per orientare)", "Check point (not used to orient)")}</label>
+                    <div class="form">
+                        <button class="plain" on:click=move |_| tab.set(Tab::Photo)><Icon name="add" colour="indigo"/>{t("Posiziona sulle foto", "Place on the photos")}</button>
+                        <button class="plain" disabled=locked on:click=move |_| { tool.set(Tool::Pan); run("marker_remove", json!({"marker": key})); }>
+                            <Icon name="delete" colour="red"/>{t("Elimina", "Delete")}</button>
+                    </div>
+                </div>
+            })
+        };
         let options = |chosen: Option<u64>| all.iter().map(|m| view! { <option value=m.key.to_string() selected=chosen == Some(m.key)>{m.label.clone()}</option> }).collect_view();
         let (a, b, distance) = bar.get_untracked();
         let bars = project.get().map(|p| p.status.scalebars).unwrap_or_default();
         view! {
             <table>
-                <thead><tr><th>"Marker"</th><th>"X"</th><th>"Y"</th><th>"Z"</th><th title=t("Punto di controllo", "Check point")>"C"</th><th>{t("Errore m", "Error m")}</th><th></th></tr></thead>
+                <thead><tr><th>"Marker"</th><th class="num">{t("Foto", "Photos")}</th><th class="num">{t("Coord.", "Coord.")}</th><th class="num">{t("Errore m", "Error m")}</th></tr></thead>
                 <tbody>{rows}</tbody>
             </table>
+            {editor_of_marker}
             {all.is_empty().then(|| view! { <p class="dim">{t("Nessun marker. Rileva i target dalla barra, o aprine una foto e usa Nuovo marker.", "No marker. Detect the targets from the toolbar, or open a photo and use New marker.")}</p> })}
             <div class="form">
-                <label class="button plain">{t("Importa coordinate (CSV: nome,x,y,z)", "Import coordinates (CSV: name,x,y,z)")}
-                    <input type="file" accept=".csv,.txt" disabled=locked on:change=import/></label>
+                <input type="file" accept=".csv,.txt" node_ref=csv class="hidden" on:change=import/>
+                <button class="plain" id="import" disabled=locked title=t("Un file di testo con nome,x,y,z", "A text file with name,x,y,z")
+                    on:click=move |_| if let Some(i) = csv.get() { i.click() }>
+                    <Icon name="import" colour="indigo"/>{t("Importa coordinate", "Import coordinates")}</button>
             </div>
             <b>{t("Barre di scala", "Scale bars")}</b>
             {bars.into_iter().map(|s| view! { <div>{s.a} " – " {s.b} ": " {s.distance} " m"</div> }).collect_view()}
@@ -388,6 +420,14 @@ pub fn Workspace(slug: String) -> impl IntoView {
         }.into_any()
     };
 
+    let escape = window_event_listener(leptos::ev::keydown, move |e| {
+        if e.key() == "Escape" {
+            dialog.set(None);
+            tool.set(Tool::Pan);
+        }
+    });
+    on_cleanup(move || escape.remove());
+
     let dialog_view = move || {
         dialog.get().map(|command| {
             let values = StoredValue::new(HashMap::<String, String>::new());
@@ -414,7 +454,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
                         {fields}
                         <div class="end">
                             <button class="plain" on:click=move |_| dialog.set(None)>{t("Annulla", "Cancel")}</button>
-                            <button class="primary" id="go" on:click=move |_| {
+                            <button class="primary" id="go" autofocus=true on:click=move |_| {
                                 let mut params = serde_json::Map::new();
                                 for p in &go.params {
                                     if let Some(v) = values.get_value().get(&p.name) {
@@ -461,7 +501,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
     };
 
     let tab_button = move |which: Tab, label: &'static str| view! {
-        <button class:on=move || tab.get() == which on:click=move |_| tab.set(which)>{label}</button>
+        <button role="tab" aria-selected=move || (tab.get() == which).to_string() class:on=move || tab.get() == which on:click=move |_| tab.set(which)>{label}</button>
     };
 
     view! {
@@ -473,10 +513,10 @@ pub fn Workspace(slug: String) -> impl IntoView {
                 <a href="/account">{t("Il mio account", "My account")}</a>
             </header>
             <div class="tools" role="toolbar">
-                <input type="file" multiple accept=".jpg,.jpeg,.png,.tif,.tiff,.dng" node_ref=upload style="display:none" on:change=send_photos/>
+                <input type="file" multiple accept=".jpg,.jpeg,.png,.tif,.tiff,.dng" node_ref=upload class="hidden" on:change=send_photos/>
                 <button title=t("Aggiungi foto", "Add photos") disabled=move || running.get() || !editor.get()
                     on:click=move |_| if let Some(i) = upload.get() { i.click() }>
-                    <Icon name="photos" colour="blue"/>{t("Aggiungi foto", "Add photos")}
+                    <Icon name="photos" colour="blue"/><span class="word">{t("Aggiungi foto", "Add photos")}</span>
                 </button>
                 <hr/>
                 {toolbar}

@@ -31,7 +31,7 @@ fn policy() -> String {
     // browsers hash the text with line ends as LF
     let digest = base64(&Sha256::digest(script.replace("\r\n", "\n").as_bytes()));
     format!(
-        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-{digest}'; style-src 'self'; \
+        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-{digest}'; style-src 'self'; style-src-attr 'unsafe-inline'; \
          connect-src 'self'; img-src 'self' data:; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     )
 }

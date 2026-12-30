@@ -351,6 +351,7 @@ def main(argv) -> int:
         command[1](chunk, values_of, progress)
         progress.check()
         doc.save(path)
+        thumbnails(chunk, path.parent / "thumbs")  # for projects whose photos came without
         if "--site" in argv and argv[2] not in {e[0] for e in EDITS}:
             title = argv[argv.index("--title") + 1] if "--title" in argv else None
             site(doc, Path(argv[argv.index("--site") + 1]), title)

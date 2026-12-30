@@ -36,9 +36,10 @@ Behind another proxy keep the `Host` header and allow large request bodies.
 
 The server computes with [pyarchinit-photogrammetry](https://github.com/enzococca/pyarchinit-photogrammetry)
 installed on the same machine: give its Python with `serve --python /path/to/python`. In a project an editor adds
-photos, runs alignment, dense cloud, model, texture, DEM and orthomosaic with progress and cancel, opens the views
-and downloads the results. One computation runs at a time. Not there yet: markers and control points (so results
-are not to scale without GPS), measures on photos, stratigraphy, PyArchInit, plugins.
+photos, detects targets or places markers on the photos, gives coordinates (typed or from CSV) and scale bars,
+georeferences, runs alignment, dense cloud, model, texture, DEM and orthomosaic with progress and cancel, looks at
+the views (plan and 3D, with distance and area) and downloads the results. One computation runs at a time. Not there
+yet: several chunks, stratigraphy (drawing units), PyArchInit, sections, reports, plugins, the assistant.
 
 The interface is in `ui/` (Rust, Leptos). Its built files are in `ui/dist`; to build them again:
 `rustup target add wasm32-unknown-unknown`, `cargo install trunk --version 0.21.14`, `cd ui && trunk build --release`.
