@@ -28,6 +28,9 @@ enum Command {
         /// Without https (a local network): the cookie is also sent in clear.
         #[arg(long)]
         insecure_cookies: bool,
+        /// The Python that has pyarchinit-photogrammetry installed.
+        #[arg(long, default_value = if cfg!(windows) { "python" } else { "python3" })]
+        python: String,
     },
 }
 
@@ -51,8 +54,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             println!("administrator {name} ready");
         }
-        Command::Serve { listen, insecure_cookies } => {
-            let router = app(Arc::new(store), Config { data: args.data, secure_cookies: !insecure_cookies });
+        Command::Serve { listen, insecure_cookies, python } => {
+            let router = app(Arc::new(store), Config { data: args.data, secure_cookies: !insecure_cookies, python, engine: None });
             let listener = tokio::net::TcpListener::bind(listen).await?;
             println!("PPG web on http://{listen}");
             if !insecure_cookies {

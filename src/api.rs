@@ -1,0 +1,212 @@
+//! What the browser application asks: under `/app/api`, with the session cookie and, to write, our Origin.
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Request, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde_json::{json, Value};
+use tokio::io::AsyncWriteExt;
+use tower::ServiceExt;
+use tower_http::services::ServeFile;
+
+use crate::store::{Role, User};
+use crate::web::App;
+
+const PHOTOS: [&str; 6] = ["jpg", "jpeg", "png", "tif", "tiff", "dng"];
+const MAX_PHOTOS: u64 = 20 << 30;
+
+type Shared = State<Arc<App>>;
+type Answer<T> = Result<T, StatusCode>;
+
+pub(crate) fn routes() -> Router<Arc<App>> {
+    Router::new()
+        .route("/app/api/me", get(me))
+        .route("/app/api/projects", get(projects))
+        .route("/app/api/commands", get(commands))
+        .route("/app/api/p/{slug}", get(project))
+        .route("/app/api/p/{slug}/job", get(job))
+        .route("/app/api/p/{slug}/photos", post(photos).layer(DefaultBodyLimit::disable()))
+        .route("/app/api/p/{slug}/run/{command}", post(run))
+        .route("/app/api/p/{slug}/cancel", post(cancel))
+        .route("/app/api/p/{slug}/download/{product}", get(download))
+}
+
+fn user(app: &App, headers: &HeaderMap) -> Answer<User> {
+    app.session_id(headers).and_then(|id| app.store.session(id)).ok_or(StatusCode::UNAUTHORIZED)
+}
+
+fn member(app: &App, headers: &HeaderMap, slug: &str) -> Answer<Role> {
+    let user = user(app, headers)?;
+    app.store.role(&user, slug).ok_or(StatusCode::NOT_FOUND)
+}
+
+fn editor(app: &App, headers: &HeaderMap, slug: &str) -> Answer<()> {
+    match member(app, headers, slug)? {
+        Role::Editor => Ok(()),
+        Role::Viewer => Err(StatusCode::FORBIDDEN),
+    }
+}
+
+fn name_of(role: Role) -> &'static str {
+    match role {
+        Role::Editor => "editor",
+        Role::Viewer => "viewer",
+    }
+}
+
+fn file(app: &App, slug: &str) -> PathBuf {
+    app.work_dir(slug).join("project.ppg")
+}
+
+async fn me(State(app): Shared, headers: HeaderMap) -> Answer<Json<Value>> {
+    let user = user(&app, &headers)?;
+    Ok(Json(json!({"name": user.name, "admin": user.admin})))
+}
+
+async fn projects(State(app): Shared, headers: HeaderMap) -> Answer<Json<Value>> {
+    let user = user(&app, &headers)?;
+    let list: Vec<Value> = app
+        .store
+        .projects_for(&user)
+        .into_iter()
+        .filter_map(|p| app.store.role(&user, &p.slug).map(|r| json!({"slug": p.slug, "title": p.title, "role": name_of(r)})))
+        .collect();
+    Ok(Json(json!(list)))
+}
+
+async fn commands(State(app): Shared, headers: HeaderMap) -> Answer<Json<Value>> {
+    user(&app, &headers)?;
+    app.jobs.schema().await.map(Json).ok_or(StatusCode::SERVICE_UNAVAILABLE)
+}
+
+async fn project(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap) -> Answer<Json<Value>> {
+    let role = member(&app, &headers, &slug)?;
+    let title = app.store.project(&slug).ok_or(StatusCode::NOT_FOUND)?.title;
+    let status = app.jobs.status(&slug, file(&app, &slug)).await.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(Json(json!({
+        "title": title,
+        "role": name_of(role),
+        "status": status,
+        "job": app.jobs.summary(&slug),
+        "site": app.site_dir(&slug).join("index.html").is_file(),
+    })))
+}
+
+async fn job(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap) -> Answer<Json<Value>> {
+    member(&app, &headers, &slug)?;
+    Ok(Json(app.jobs.summary(&slug)))
+}
+
+async fn run(State(app): Shared, Path((slug, command)): Path<(String, String)>, headers: HeaderMap, Json(params): Json<Value>) -> Answer<StatusCode> {
+    editor(&app, &headers, &slug)?;
+    let schema = app.jobs.schema().await.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let known = schema.as_array().is_some_and(|all| all.iter().any(|c| c["id"] == command.as_str()));
+    if !known {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    std::fs::create_dir_all(app.work_dir(&slug)).map_err(|_| StatusCode::INSUFFICIENT_STORAGE)?;
+    let args = vec![
+        "run".into(),
+        file(&app, &slug).into(),
+        command.clone().into(),
+        "--site".into(),
+        app.site_dir(&slug).into(),
+    ];
+    let _files = app.sites.lock().await;
+    editor(&app, &headers, &slug)?;
+    if app.jobs.start(&slug, &command, args, params.to_string()) {
+        Ok(StatusCode::ACCEPTED)
+    } else {
+        Err(StatusCode::CONFLICT)
+    }
+}
+
+async fn cancel(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap) -> Answer<StatusCode> {
+    editor(&app, &headers, &slug)?;
+    app.jobs.cancel(&slug);
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// The name a photo gets on the server: its own without folders, when it is a picture's.
+fn photo_name(given: &str) -> Option<String> {
+    let name = given.rsplit(['/', '\\']).next()?;
+    let (stem, extension) = name.rsplit_once('.')?;
+    let fine = !stem.is_empty()
+        && !name.starts_with('.')
+        && name.len() <= 200
+        && name.chars().all(|c| c.is_alphanumeric() || " ._-()".contains(c))
+        && PHOTOS.contains(&extension.to_ascii_lowercase().as_str());
+    fine.then(|| name.to_string())
+}
+
+async fn photos(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap, mut form: Multipart) -> Answer<StatusCode> {
+    editor(&app, &headers, &slug)?;
+    if app.jobs.busy(&slug) {
+        return Err(StatusCode::CONFLICT);
+    }
+    let folder = app.work_dir(&slug).join("photos");
+    let full = |_| StatusCode::INSUFFICIENT_STORAGE;
+    std::fs::create_dir_all(&folder).map_err(full)?;
+    let mut size = 0u64;
+    let mut kept = 0;
+    while let Some(mut field) = form.next_field().await.map_err(|_| StatusCode::BAD_REQUEST)? {
+        let Some(name) = field.file_name().and_then(photo_name) else { continue };
+        let target = folder.join(name);
+        // a photo already there is what the project was computed from: it is not replaced
+        if target.exists() {
+            continue;
+        }
+        let part = folder.join(".part");
+        let mut out = tokio::fs::File::create(&part).await.map_err(full)?;
+        while let Some(chunk) = field.chunk().await.map_err(|_| StatusCode::BAD_REQUEST)? {
+            size += chunk.len() as u64;
+            if size > MAX_PHOTOS {
+                return Err(StatusCode::PAYLOAD_TOO_LARGE);
+            }
+            out.write_all(&chunk).await.map_err(full)?;
+        }
+        out.flush().await.map_err(full)?;
+        std::fs::rename(&part, target).map_err(full)?;
+        kept += 1;
+    }
+    if kept == 0 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let _files = app.sites.lock().await;
+    editor(&app, &headers, &slug)?;
+    let args = vec!["add".into(), file(&app, &slug).into(), folder.into()];
+    if app.jobs.start(&slug, "add", args, String::new()) {
+        Ok(StatusCode::ACCEPTED)
+    } else {
+        Err(StatusCode::CONFLICT)
+    }
+}
+
+async fn download(State(app): Shared, Path((slug, product)): Path<(String, String)>, headers: HeaderMap, request: Request) -> Answer<Response> {
+    editor(&app, &headers, &slug)?;
+    let status = app.jobs.status(&slug, file(&app, &slug)).await.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let relative = status["files"][&product].as_str().ok_or(StatusCode::NOT_FOUND)?;
+    let root = app.work_dir(&slug).canonicalize().map_err(|_| StatusCode::NOT_FOUND)?;
+    let path = root.join(relative).canonicalize().map_err(|_| StatusCode::NOT_FOUND)?;
+    if !path.starts_with(&root) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let name: String = path
+        .file_name()
+        .map(|n| n.to_string_lossy().chars().filter(|c| c.is_ascii_alphanumeric() || "._-".contains(*c)).collect())
+        .unwrap_or_default();
+    let mut inner = Request::builder().method(request.method());
+    if let Some(range) = request.headers().get(header::RANGE) {
+        inner = inner.header(header::RANGE, range);
+    }
+    let inner = inner.body(Body::empty()).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let mut response = ServeFile::new(path).oneshot(inner).await.into_response();
+    if let Ok(value) = format!("attachment; filename=\"{name}\"").parse() {
+        response.headers_mut().insert(header::CONTENT_DISPOSITION, value);
+    }
+    Ok(response)
+}

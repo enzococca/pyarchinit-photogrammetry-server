@@ -87,15 +87,19 @@ def values(params, given) -> dict:
 
 
 def status(path: Path) -> dict:
+    empty = {"photos": 0, "aligned": 0, "products": [], "files": {}}
     if not path.exists():
-        return {"photos": 0, "aligned": 0, "products": []}
+        return empty
     import pyarchinit_photogrammetry as ppg
 
     chunk = ppg.Document.open(path).chunk
     if chunk is None:
-        return {"photos": 0, "aligned": 0, "products": []}
-    products = [n for n in sorted(chunk.products) if (p := chunk.product_path(n)) is not None and p.exists()]
-    return {"photos": len(chunk.cameras), "aligned": len(chunk.aligned_cameras), "products": products}
+        return empty
+    files = {n: p for n in sorted(chunk.products) if (p := chunk.product_path(n)) is not None and p.is_file()}
+    return {"photos": len(chunk.cameras), "aligned": len(chunk.aligned_cameras), "products": list(files),
+            # relative to the project's folder: what may be downloaded
+            "files": {n: p.resolve().relative_to(path.parent.resolve()).as_posix() for n, p in files.items()
+                      if p.resolve().is_relative_to(path.parent.resolve())}}
 
 
 def site(doc, folder: Path) -> None:

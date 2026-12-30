@@ -1,0 +1,163 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use axum::Router;
+use ppg_server::store::{Role, Store};
+use ppg_server::web::{app, Config};
+use serde_json::Value;
+use tower::ServiceExt;
+
+const PASSWORD: &str = "test password 1";
+const ORIGIN: &str = "https://ppg.example";
+
+struct Server {
+    router: Router,
+    store: Arc<Store>,
+    dir: tempfile::TempDir,
+}
+
+fn server() -> Server {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::memory().unwrap());
+    for (name, admin) in [("root", true), ("edi", false), ("vera", false), ("out", false)] {
+        store.create_user(name, PASSWORD, admin).unwrap();
+    }
+    for slug in ["tell", "wadi"] {
+        store.create_project(slug, slug).unwrap();
+        store.set_member(slug, "edi", Some(Role::Editor)).unwrap();
+    }
+    store.set_member("tell", "vera", Some(Role::Viewer)).unwrap();
+    let engine = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake_engine.py");
+    let config = Config {
+        data: dir.path().into(),
+        secure_cookies: true,
+        python: if cfg!(windows) { "python".into() } else { "python3".into() },
+        engine: Some(engine),
+    };
+    Server { router: app(store.clone(), config), store, dir }
+}
+
+impl Server {
+    async fn send(&self, who: &str, method: &str, path: &str, kind: &str, body: Vec<u8>, origin: &str) -> (StatusCode, Value) {
+        let mut r = Request::builder().method(method).uri(path).header(header::HOST, "ppg.example");
+        if !who.is_empty() {
+            let id = self.store.verify(who, PASSWORD).unwrap().id;
+            r = r.header(header::COOKIE, format!("__Host-ppg_session={}", self.store.new_session(id).unwrap()));
+        }
+        if !origin.is_empty() {
+            r = r.header(header::ORIGIN, origin);
+        }
+        if !kind.is_empty() {
+            r = r.header(header::CONTENT_TYPE, kind);
+        }
+        let response = self.router.clone().oneshot(r.body(Body::from(body)).unwrap()).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let value = serde_json::from_slice(&bytes).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into()));
+        (status, value)
+    }
+
+    async fn get(&self, who: &str, path: &str) -> (StatusCode, Value) {
+        self.send(who, "GET", path, "", Vec::new(), "").await
+    }
+
+    async fn post(&self, who: &str, path: &str) -> (StatusCode, Value) {
+        self.send(who, "POST", path, "application/json", b"{}".to_vec(), ORIGIN).await
+    }
+
+    async fn finished(&self, slug: &str) -> Value {
+        for _ in 0..200 {
+            let job = self.get("edi", &format!("/app/api/p/{slug}")).await.1["job"].clone();
+            if job["running"] == false {
+                return job;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the job did not end");
+    }
+}
+
+#[tokio::test]
+async fn who_am_i_and_my_projects() {
+    let s = server();
+    assert_eq!(s.get("", "/app/api/me").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(s.get("vera", "/app/api/me").await.1["name"], "vera");
+    let (_, list) = s.get("vera", "/app/api/projects").await;
+    assert_eq!(list, serde_json::json!([{"slug": "tell", "title": "tell", "role": "viewer"}]));
+    assert_eq!(s.get("vera", "/app/api/commands").await.1[0]["id"], "align");
+    assert_eq!(s.get("out", "/app/api/p/tell").await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_step_runs_and_is_followed() {
+    let s = server();
+    for (who, status) in [("vera", StatusCode::FORBIDDEN), ("out", StatusCode::NOT_FOUND), ("", StatusCode::UNAUTHORIZED)] {
+        assert_eq!(s.post(who, "/app/api/p/tell/run/align").await.0, status, "{who}");
+    }
+    let elsewhere = s.send("edi", "POST", "/app/api/p/tell/run/align", "application/json", b"{}".to_vec(), "https://evil.example").await;
+    assert_eq!(elsewhere.0, StatusCode::FORBIDDEN);
+    assert_eq!(s.post("edi", "/app/api/p/tell/run/shell").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(s.post("edi", "/app/api/p/tell/run/align").await.0, StatusCode::ACCEPTED);
+    let job = s.finished("tell").await;
+    assert_eq!((job["outcome"].as_str(), job["command"].as_str()), (Some("done"), Some("align")));
+    assert!(job["log"].as_array().unwrap().iter().any(|m| m == "half way"));
+    let (_, project) = s.get("vera", "/app/api/p/tell").await;
+    assert_eq!(project["status"]["products"], serde_json::json!(["dem"]));
+}
+
+#[tokio::test]
+async fn one_job_per_project_and_cancel() {
+    let s = server();
+    assert_eq!(s.post("edi", "/app/api/p/tell/run/slow").await.0, StatusCode::ACCEPTED);
+    assert_eq!(s.post("edi", "/app/api/p/tell/run/align").await.0, StatusCode::CONFLICT);
+    // another project waits its turn: one computation at a time
+    assert_eq!(s.post("edi", "/app/api/p/wadi/run/align").await.0, StatusCode::ACCEPTED);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(s.get("edi", "/app/api/p/wadi").await.1["job"]["running"], true);
+    assert_eq!(s.post("vera", "/app/api/p/tell/cancel").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(s.post("edi", "/app/api/p/tell/cancel").await.0, StatusCode::ACCEPTED);
+    assert_eq!(s.finished("tell").await["outcome"], "cancelled");
+    assert_eq!(s.finished("wadi").await["outcome"], "done");
+}
+
+#[tokio::test]
+async fn photos_go_up_under_safe_names() {
+    let s = server();
+    let mut body = Vec::new();
+    for name in ["a.jpg", "../../b.JPG", "evil.sh"] {
+        body.extend(format!("--B\r\nContent-Disposition: form-data; name=\"photos\"; filename=\"{name}\"\r\n\r\nx\r\n").bytes());
+    }
+    body.extend(b"--B--\r\n");
+    let kind = "multipart/form-data; boundary=B";
+    assert_eq!(s.send("vera", "POST", "/app/api/p/tell/photos", kind, body.clone(), ORIGIN).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(s.send("edi", "POST", "/app/api/p/tell/photos", kind, body, ORIGIN).await.0, StatusCode::ACCEPTED);
+    assert_eq!(s.finished("tell").await["outcome"], "done");
+    let mut names: Vec<_> = std::fs::read_dir(s.dir.path().join("work/tell/photos"))
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["a.jpg", "b.JPG"]);
+}
+
+#[tokio::test]
+async fn downloads_are_the_products_for_editors() {
+    let s = server();
+    s.post("edi", "/app/api/p/tell/run/align").await;
+    s.finished("tell").await;
+    assert_eq!(s.get("edi", "/app/api/p/tell/download/dem").await, (StatusCode::OK, Value::String("heights".into())));
+    assert_eq!(s.get("vera", "/app/api/p/tell/download/dem").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(s.get("edi", "/app/api/p/tell/download/..%2F..%2Fppg.db").await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn deleting_a_project_stops_its_job_and_removes_its_files() {
+    let s = server();
+    s.post("edi", "/app/api/p/tell/run/slow").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let r = s.send("root", "POST", "/admin/projects/tell/delete", "application/x-www-form-urlencoded", Vec::new(), ORIGIN).await;
+    assert_eq!(r.0, StatusCode::SEE_OTHER);
+    assert!(!s.dir.path().join("work/tell").exists());
+}

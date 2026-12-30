@@ -16,6 +16,7 @@ use axum::Router;
 use tower::ServiceExt;
 use tower_http::services::ServeDir;
 
+use crate::jobs::Jobs;
 use crate::store::{valid_name, Role, Store, User};
 use crate::zipsite::{self, LIMITS};
 
@@ -30,22 +31,29 @@ pub struct Config {
     pub data: PathBuf,
     /// Behind https: the cookie is Secure and the addresses start with https.
     pub secure_cookies: bool,
+    /// The Python that has pyarchinit-photogrammetry.
+    pub python: String,
+    /// An engine script instead of the one the server carries.
+    pub engine: Option<PathBuf>,
 }
 
-struct App {
-    store: Arc<Store>,
-    config: Config,
+pub(crate) struct App {
+    pub(crate) store: Arc<Store>,
+    pub(crate) config: Config,
+    pub(crate) jobs: Arc<Jobs>,
     failures: Mutex<HashMap<String, (u32, Instant)>>,
     hashing: tokio::sync::Semaphore,
     /// Held while a project's files are put in place or removed.
-    sites: tokio::sync::Mutex<()>,
+    pub(crate) sites: tokio::sync::Mutex<()>,
 }
 
 type Shared = State<Arc<App>>;
 
 pub fn app(store: Arc<Store>, config: Config) -> Router {
-    let state = Arc::new(App { store, config, failures: Mutex::default(), hashing: tokio::sync::Semaphore::new(HASHING), sites: Default::default() });
+    let jobs = Jobs::new(config.python.clone(), config.engine.clone(), &config.data).expect("the data folder is writable");
+    let state = Arc::new(App { store, config, jobs: Arc::new(jobs), failures: Mutex::default(), hashing: tokio::sync::Semaphore::new(HASHING), sites: Default::default() });
     Router::new()
+        .merge(crate::api::routes())
         .route("/", get(|| async { Redirect::to("/projects") }))
         .route("/login", get(login_page).post(login))
         .route("/logout", post(logout))
@@ -98,7 +106,7 @@ impl App {
         plain.then(|| format!("{}://{host}", if self.config.secure_cookies { "https" } else { "http" }))
     }
 
-    fn session_id<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
+    pub(crate) fn session_id<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
         text_of(headers, header::COOKIE)
             .split(';')
             .filter_map(|p| p.trim().split_once('='))
@@ -128,7 +136,12 @@ impl App {
         Ok((user, role))
     }
 
-    fn site_dir(&self, slug: &str) -> PathBuf {
+    /// The project and its photos.
+    pub(crate) fn work_dir(&self, slug: &str) -> PathBuf {
+        self.config.data.join("work").join(slug)
+    }
+
+    pub(crate) fn site_dir(&self, slug: &str) -> PathBuf {
         self.config.data.join("sites").join(slug)
     }
 }
@@ -668,7 +681,9 @@ async fn new_project(State(app): Shared, headers: HeaderMap, Form(f): Form<NewPr
     let result = app.store.create_project(&f.slug, &f.title);
     if result.is_ok() {
         // nothing of an earlier project of this name
+        app.jobs.forget(&f.slug).await;
         let _ = std::fs::remove_dir_all(app.site_dir(&f.slug));
+        let _ = std::fs::remove_dir_all(app.work_dir(&f.slug));
     }
     back_to_admin(&headers, &user, result)
 }
@@ -678,7 +693,9 @@ async fn delete_project(State(app): Shared, Path(slug): Path<String>, headers: H
     let _files = app.sites.lock().await;
     let result = app.store.delete_project(&slug);
     if result.is_ok() && valid_name(&slug) {
+        app.jobs.forget(&slug).await;
         let _ = std::fs::remove_dir_all(app.site_dir(&slug));
+        let _ = std::fs::remove_dir_all(app.work_dir(&slug));
     }
     back_to_admin(&headers, &user, result)
 }

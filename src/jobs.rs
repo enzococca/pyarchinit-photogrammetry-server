@@ -1,0 +1,224 @@
+//! The engine processes: one job per project, one computation at a time, followed and cancelled.
+use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::{watch, Semaphore};
+
+const SOURCE: &str = include_str!("../engine/ppg_web_engine.py");
+const LOG: usize = 50;
+/// Given to a cancelled step to stop by itself before its process is killed.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Default, serde::Serialize)]
+pub struct State {
+    pub running: bool,
+    pub command: String,
+    pub fraction: f64,
+    pub log: VecDeque<String>,
+    /// done, error or cancelled, once over.
+    pub outcome: Option<String>,
+    pub error: Option<String>,
+}
+
+struct Job {
+    state: Mutex<State>,
+    cancel: watch::Sender<bool>,
+    over: watch::Sender<bool>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Returns once a cancel is asked (keeps no borrow of the channel across an await).
+async fn asked_to_stop(cancel: &mut watch::Receiver<bool>) {
+    let _ = cancel.wait_for(|c| *c).await;
+}
+
+pub struct Jobs {
+    python: String,
+    engine: PathBuf,
+    turn: Arc<Semaphore>,
+    jobs: Mutex<HashMap<String, Arc<Job>>>,
+    /// What `status` last said of each project: asked again after every job.
+    status: Mutex<HashMap<String, Value>>,
+    schema: tokio::sync::OnceCell<Value>,
+}
+
+impl Jobs {
+    /// `engine`: a script to use instead of the one the server carries (written into `data`).
+    pub fn new(python: String, engine: Option<PathBuf>, data: &std::path::Path) -> std::io::Result<Jobs> {
+        let engine = match engine {
+            Some(path) => path,
+            None => {
+                std::fs::create_dir_all(data)?;
+                let path = data.join("engine.py");
+                std::fs::write(&path, SOURCE)?;
+                path
+            }
+        };
+        Ok(Jobs {
+            python,
+            engine,
+            turn: Arc::new(Semaphore::new(1)),
+            jobs: Mutex::default(),
+            status: Mutex::default(),
+            schema: tokio::sync::OnceCell::new(),
+        })
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.python);
+        command.arg(&self.engine).kill_on_drop(true);
+        command
+    }
+
+    /// The one JSON line of `commands` or `status`.
+    async fn ask(&self, args: &[OsString]) -> Option<Value> {
+        let done = self.command().args(args).stdin(Stdio::null()).output().await.ok()?;
+        if !done.status.success() {
+            eprintln!("engine: {}", String::from_utf8_lossy(&done.stderr));
+            return None;
+        }
+        serde_json::from_slice(done.stdout.split(|b| *b == b'\n').next()?).ok()
+    }
+
+    pub async fn schema(&self) -> Option<Value> {
+        self.schema.get_or_try_init(|| async { self.ask(&["commands".into()]).await.ok_or(()) }).await.ok().cloned()
+    }
+
+    pub async fn status(&self, slug: &str, project: PathBuf) -> Option<Value> {
+        if let Some(known) = lock(&self.status).get(slug) {
+            return Some(known.clone());
+        }
+        let status = self.ask(&["status".into(), project.into()]).await?;
+        lock(&self.status).insert(slug.into(), status.clone());
+        Some(status)
+    }
+
+    pub fn state(&self, slug: &str) -> State {
+        lock(&self.jobs).get(slug).map(|j| lock(&j.state).clone()).unwrap_or_default()
+    }
+
+    pub fn busy(&self, slug: &str) -> bool {
+        self.state(slug).running
+    }
+
+    /// Start a job; false when the project already has one.
+    pub fn start(self: &Arc<Self>, slug: &str, name: &str, args: Vec<OsString>, input: String) -> bool {
+        let job = {
+            let mut jobs = lock(&self.jobs);
+            if jobs.get(slug).is_some_and(|j| lock(&j.state).running) {
+                return false;
+            }
+            let state = State { running: true, command: name.into(), ..State::default() };
+            let job = Arc::new(Job { state: Mutex::new(state), cancel: watch::channel(false).0, over: watch::channel(false).0 });
+            jobs.insert(slug.into(), job.clone());
+            job
+        };
+        let (this, slug) = (self.clone(), slug.to_string());
+        tokio::spawn(async move {
+            let (outcome, error) = this.follow(&job, args, input).await;
+            lock(&this.status).remove(&slug);
+            {
+                let mut state = lock(&job.state);
+                state.running = false;
+                state.outcome = Some(outcome);
+                state.error = error;
+            }
+            job.over.send_replace(true);
+        });
+        true
+    }
+
+    async fn follow(&self, job: &Job, args: Vec<OsString>, input: String) -> (String, Option<String>) {
+        let failed = |why: String| ("error".to_string(), Some(why));
+        let cancelled = ("cancelled".to_string(), None);
+        let mut cancel = job.cancel.subscribe();
+        let _turn = tokio::select! {
+            turn = self.turn.clone().acquire_owned() => turn,
+            _ = asked_to_stop(&mut cancel) => return cancelled,
+        };
+        let spawned = self.command().args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn();
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(e) => return failed(format!("the engine does not start: {e}")),
+        };
+        let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            return failed("no pipes".into());
+        };
+        let _ = stdin.write_all(format!("{input}\n").as_bytes()).await;
+        let mut lines = BufReader::new(stdout).lines();
+        let mut end = None;
+        let mut asked = false;
+        let deadline = tokio::time::sleep(Duration::from_secs(3600 * 24 * 365));
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                line = lines.next_line() => {
+                    let Ok(Some(line)) = line else { break };
+                    let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
+                    match event["type"].as_str() {
+                        Some("progress") => {
+                            let mut state = lock(&job.state);
+                            state.fraction = event["fraction"].as_f64().unwrap_or(state.fraction);
+                            if let Some(text) = event["message"].as_str().filter(|t| !t.is_empty()) {
+                                state.log.push_back(text.into());
+                                if state.log.len() > LOG {
+                                    state.log.pop_front();
+                                }
+                            }
+                        }
+                        Some(kind @ ("done" | "cancelled" | "error")) => {
+                            end = Some((kind.to_string(), event["message"].as_str().map(String::from)));
+                        }
+                        _ => {}
+                    }
+                }
+                _ = asked_to_stop(&mut cancel), if !asked => {
+                    asked = true;
+                    let _ = stdin.write_all(b"cancel\n").await;
+                    deadline.as_mut().reset(tokio::time::Instant::now() + PATIENCE);
+                }
+                _ = &mut deadline => {
+                    let _ = child.start_kill();
+                    break;
+                }
+            }
+        }
+        let _ = child.wait().await;
+        match end {
+            Some(end) => end,
+            None if asked => cancelled,
+            None => failed("the engine stopped without a result (see the server's log)".into()),
+        }
+    }
+
+    pub fn cancel(&self, slug: &str) {
+        if let Some(job) = lock(&self.jobs).get(slug) {
+            job.cancel.send_replace(true);
+        }
+    }
+
+    /// Cancel and wait: before a project's files are removed.
+    pub async fn forget(&self, slug: &str) {
+        let job = lock(&self.jobs).remove(slug);
+        if let Some(job) = job {
+            job.cancel.send_replace(true);
+            let mut over = job.over.subscribe();
+            let _ = over.wait_for(|o| *o).await;
+        }
+        lock(&self.status).remove(slug);
+    }
+
+    pub fn summary(&self, slug: &str) -> Value {
+        json!(self.state(slug))
+    }
+}

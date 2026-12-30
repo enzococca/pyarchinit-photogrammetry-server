@@ -26,7 +26,7 @@ fn server() -> Server {
     store.create_project("tell", "Tell <Sultan>").unwrap();
     store.set_member("tell", "edi", Some(Role::Editor)).unwrap();
     store.set_member("tell", "vera", Some(Role::Viewer)).unwrap();
-    let router = app(store.clone(), Config { data: dir.path().into(), secure_cookies: true });
+    let router = app(store.clone(), Config { data: dir.path().into(), secure_cookies: true, python: "python3".into(), engine: None });
     Server { router, store, _dir: dir }
 }
 
