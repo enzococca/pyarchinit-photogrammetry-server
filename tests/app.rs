@@ -195,3 +195,29 @@ async fn photos_of_the_same_name_are_both_kept_and_a_retry_is_read() {
         assert_eq!(std::fs::read_dir(s.dir.path().join("work/tell/photos")).unwrap().count(), expected);
     }
 }
+
+#[tokio::test]
+async fn documents_the_plan_and_the_database() {
+    let s = server();
+    let work = s.dir.path().join("work/tell");
+    std::fs::create_dir_all(work.join("documents")).unwrap();
+    std::fs::write(work.join("documents/section_1.svg"), "<svg/>").unwrap();
+    std::fs::write(work.join("plan.png"), "png").unwrap();
+    assert_eq!(s.get("vera", "/app/api/p/tell/document/section_1.svg").await, (StatusCode::OK, Value::String("<svg/>".into())));
+    assert_eq!(s.get("vera", "/app/api/p/tell/plan.png").await.0, StatusCode::OK);
+    for path in ["/app/api/p/tell/document/section_1.svg", "/app/api/p/tell/plan.png", "/app/api/p/tell/database"] {
+        assert_eq!(s.get("out", path).await.0, StatusCode::NOT_FOUND, "{path}");
+    }
+    assert_eq!(s.get("vera", "/app/api/p/tell/document/..%2Fplan.png").await.0, StatusCode::NOT_FOUND);
+    let put = |who: &'static str, body: &'static [u8], origin: &'static str| {
+        s.send(who, "PUT", "/app/api/p/tell/database", "application/octet-stream", body.to_vec(), origin)
+    };
+    let sqlite: &[u8] = b"SQLite format 3\0rest";
+    assert_eq!(put("vera", sqlite, ORIGIN).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(put("edi", sqlite, "").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(put("edi", b"something else", ORIGIN).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(put("edi", sqlite, ORIGIN).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(put("edi", sqlite, ORIGIN).await.0, StatusCode::CONFLICT, "a database in use is not replaced");
+    assert_eq!(s.get("edi", "/app/api/p/tell/database").await.0, StatusCode::OK);
+    assert_eq!(s.get("vera", "/app/api/p/tell/database").await.0, StatusCode::FORBIDDEN);
+}

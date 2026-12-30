@@ -51,6 +51,59 @@ pub struct Status {
     pub markers: Vec<Marker>,
     #[serde(default)]
     pub scalebars: Vec<ScaleBar>,
+    #[serde(default)]
+    pub chunks: Vec<Chunk>,
+    #[serde(default)]
+    pub documents: Vec<String>,
+    pub plan: Option<Plan>,
+    pub pyarchinit: Option<PyArchInit>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Chunk {
+    pub key: u64,
+    pub label: String,
+    pub active: bool,
+}
+
+/// The picture drawn on: its size and where its pixels are (``x = a px + b py + c``, ``y = d px + e py + f``).
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+pub struct Plan {
+    pub width: f64,
+    pub height: f64,
+    pub transform: [f64; 6],
+}
+
+impl Plan {
+    pub fn world(&self, px: f64, py: f64) -> [f64; 2] {
+        let [a, b, c, d, e, f] = self.transform;
+        [a * px + b * py + c, d * px + e * py + f]
+    }
+
+    pub fn pixel(&self, [x, y]: [f64; 2]) -> (f64, f64) {
+        let [a, b, c, d, e, f] = self.transform;
+        let det = a * e - b * d;
+        ((e * (x - c) - b * (y - f)) / det, (a * (y - f) - d * (x - c)) / det)
+    }
+}
+
+#[derive(Clone, Deserialize)]
+pub struct PyArchInit {
+    #[serde(default)]
+    pub site: String,
+    #[serde(default)]
+    pub units: Vec<std::collections::HashMap<String, String>>,
+    #[serde(default)]
+    pub polygons: Vec<Polygon>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Polygon {
+    pub us: String,
+    pub area: String,
+    pub tipo: String,
+    pub points: Vec<[f64; 2]>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -60,6 +113,8 @@ pub struct Camera {
     pub label: String,
     #[serde(default)]
     pub aligned: bool,
+    #[serde(default)]
+    pub thumb: String,
 }
 
 #[derive(Clone, Deserialize)]

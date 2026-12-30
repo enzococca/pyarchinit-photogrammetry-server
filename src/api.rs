@@ -18,6 +18,8 @@ use crate::web::App;
 
 const PHOTOS: [&str; 6] = ["jpg", "jpeg", "png", "tif", "tiff", "dng"];
 const MAX_PHOTOS: u64 = 20 << 30;
+const MAX_DATABASE: usize = 500 << 20;
+const DATABASE: &str = "pyarchinit/pyarchinit_DB_folder/project.sqlite";
 
 type Shared = State<Arc<App>>;
 type Answer<T> = Result<T, StatusCode>;
@@ -34,7 +36,10 @@ pub(crate) fn routes() -> Router<Arc<App>> {
         .route("/app/api/p/{slug}/cancel", post(cancel))
         .route("/app/api/p/{slug}/download/{product}", get(download))
         .route("/app/api/p/{slug}/photo/{key}", get(photo))
-        .route("/app/api/p/{slug}/thumb/{key}", get(thumb))
+        .route("/app/api/p/{slug}/thumb/{name}", get(thumb))
+        .route("/app/api/p/{slug}/plan.png", get(plan))
+        .route("/app/api/p/{slug}/document/{name}", get(document))
+        .route("/app/api/p/{slug}/database", get(database).put(put_database).layer(DefaultBodyLimit::max(MAX_DATABASE)))
         .route("/app/view/{slug}/", get(crate::web::view_file))
         .route("/app/view/{slug}/{*path}", get(crate::web::view_file))
 }
@@ -281,7 +286,61 @@ async fn photo(State(app): Shared, Path((slug, key)): Path<(String, u64)>, heade
     send(app.work_dir(&slug).join("photos").join(name)).await
 }
 
-async fn thumb(State(app): Shared, Path((slug, key)): Path<(String, u64)>, headers: HeaderMap) -> Answer<Response> {
+/// A file the engine made, by its own name: never a path.
+fn plain(name: &str) -> Answer<&str> {
+    let fine = !name.starts_with('.') && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    fine.then_some(name).ok_or(StatusCode::NOT_FOUND)
+}
+
+/// Sent to be saved, never shown as a page of ours.
+fn attachment(mut response: Response, name: &str) -> Response {
+    if let Ok(value) = format!("attachment; filename=\"{name}\"").parse() {
+        response.headers_mut().insert(header::CONTENT_DISPOSITION, value);
+    }
+    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static("sandbox; default-src 'none'"));
+    response
+}
+
+async fn thumb(State(app): Shared, Path((slug, name)): Path<(String, String)>, headers: HeaderMap) -> Answer<Response> {
     member(&app, &headers, &slug)?;
-    send(app.work_dir(&slug).join("thumbs").join(format!("{key}.jpg"))).await
+    send(app.work_dir(&slug).join("thumbs").join(plain(&name)?)).await
+}
+
+async fn plan(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap) -> Answer<Response> {
+    member(&app, &headers, &slug)?;
+    let response = send(app.work_dir(&slug).join("plan.png")).await?;
+    // it changes with every new orthomosaic: the address carries the version, the answer is not kept
+    Ok(([(header::CACHE_CONTROL, "no-store")], response).into_response())
+}
+
+async fn document(State(app): Shared, Path((slug, name)): Path<(String, String)>, headers: HeaderMap) -> Answer<Response> {
+    member(&app, &headers, &slug)?;
+    let name = plain(&name)?;
+    let response = send(app.work_dir(&slug).join("documents").join(name)).await?;
+    Ok(attachment(response, name))
+}
+
+async fn database(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap) -> Answer<Response> {
+    editor(&app, &headers, &slug)?;
+    let response = send(app.work_dir(&slug).join(DATABASE)).await?;
+    Ok(attachment(response, "pyarchinit.sqlite"))
+}
+
+/// An existing PyArchInit SQLite database for a project that has none.
+async fn put_database(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap, body: axum::body::Bytes) -> Answer<StatusCode> {
+    editor(&app, &headers, &slug)?;
+    if !body.starts_with(b"SQLite format 3\0") {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let _files = app.sites.lock().await;
+    editor(&app, &headers, &slug)?;
+    let target = app.work_dir(&slug).join(DATABASE);
+    if target.exists() || app.jobs.busy(&slug) {
+        return Err(StatusCode::CONFLICT);
+    }
+    let full = |_| StatusCode::INSUFFICIENT_STORAGE;
+    std::fs::create_dir_all(target.parent().ok_or(StatusCode::INTERNAL_SERVER_ERROR)?).map_err(full)?;
+    std::fs::write(&target, &body).map_err(full)?;
+    app.jobs.changed(&slug);
+    Ok(StatusCode::NO_CONTENT)
 }

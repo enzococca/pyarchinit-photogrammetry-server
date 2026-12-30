@@ -11,7 +11,9 @@ use serde_json::{json, Value};
 use web_sys::wasm_bindgen::JsCast;
 
 use crate::api::{fetch, italian, refusal, t, Command, Job, Marker, Project};
-use crate::photo::{PhotoView, Tool};
+use crate::photo::{markers_over, Canvas, Tool};
+use crate::plan::PlanView;
+use crate::units::{Matrix, Units};
 use crate::Icon;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -19,6 +21,7 @@ enum Tab {
     Model,
     Plan,
     Photo,
+    Draw,
 }
 
 /// The steps of the toolbar, in the order of the work: command, icon, stage colour; "" separates.
@@ -76,7 +79,9 @@ pub fn Workspace(slug: String) -> impl IntoView {
     let tab = RwSignal::new(Tab::Model);
     let camera = RwSignal::new(None::<u64>);
     let tool = RwSignal::new(Tool::Pan);
-    let references = RwSignal::new(false);
+    // left side: 0 workspace, 1 reference, 2 units
+    let side = RwSignal::new(0u8);
+    let matrix = RwSignal::new(false);
     let show_log = RwSignal::new(false);
     let upload = NodeRef::<html::Input>::new();
     let base = StoredValue::new(format!("/app/api/p/{slug}"));
@@ -136,6 +141,10 @@ pub fn Workspace(slug: String) -> impl IntoView {
         }
     });
 
+    let editor = Memo::new(move |_| project.with(|p| p.as_ref().is_some_and(|p| p.role == "editor")));
+    let running = Memo::new(move |_| job.with(|j| j.running));
+    let locked = Signal::derive(move || !editor.get() || running.get());
+    let database = Signal::derive(move || project.with(|p| p.as_ref().and_then(|p| p.status.pyarchinit.clone())));
     let started = move |command: String, result: Result<gloo_net::http::Response, gloo_net::Error>| match result {
         Ok(r) if r.ok() => {
             note.set(String::new());
@@ -162,6 +171,14 @@ pub fn Workspace(slug: String) -> impl IntoView {
         });
     };
 
+    let command = Callback::new(move |(id, params): (&'static str, Value)| {
+        if running.get_untracked() {
+            note.set(refusal(409));
+        } else {
+            run(id, params);
+        }
+    });
+
     let send_photos = move |event: web_sys::Event| {
         let Some(input) = event.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
         let (Some(files), Ok(form)) = (input.files(), web_sys::FormData::new()) else { return };
@@ -184,18 +201,18 @@ pub fn Workspace(slug: String) -> impl IntoView {
         });
     };
 
-    let editor = Memo::new(move |_| project.with(|p| p.as_ref().is_some_and(|p| p.role == "editor")));
-    let running = Memo::new(move |_| job.with(|j| j.running));
     let markers = Signal::derive(move || project.with(|p| p.as_ref().map(|p| p.status.markers.clone()).unwrap_or_default()));
     let cameras = Memo::new(move |_| {
-        project.with(|p| p.as_ref().map(|p| p.status.cameras.iter().map(|c| (c.key, c.label.clone(), c.aligned)).collect::<Vec<_>>()).unwrap_or_default())
+        project.with(|p| p.as_ref().map(|p| p.status.cameras.iter().map(|c| (c.key, c.label.clone(), c.aligned, c.thumb.clone())).collect::<Vec<_>>()).unwrap_or_default())
     });
     let view_version = Memo::new(move |_| project.with(|p| p.as_ref().map_or(0, |p| p.view)));
     let name_of = move |id: &str| match id {
         "upload" => t("Carico le foto", "Uploading the photos").to_string(),
         "add" => t("Leggo le foto", "Reading the photos").to_string(),
         "" => String::new(),
-        _ if id.starts_with("marker") || id == "scalebar" || id == "import_reference" => t("Salvo", "Saving").to_string(),
+        _ if id.starts_with("marker") || id.starts_with("pa_") || id.starts_with("chunk") || id == "scalebar" || id == "import_reference" => t("Salvo", "Saving").to_string(),
+        "section" => t("Sezione", "Section").to_string(),
+        "report" => "Report".to_string(),
         _ => commands.get().iter().find(|c| c.id == id).map(|c| if italian() { c.it.clone() } else { c.en.clone() }).unwrap_or_else(|| id.to_string()),
     };
 
@@ -245,8 +262,23 @@ pub fn Workspace(slug: String) -> impl IntoView {
         let can = p.role == "editor";
         view! {
             <div class="tree">
+                {p.status.chunks.iter().filter(|c| !c.active).map(|c| {
+                    let key = c.key;
+                    view! {
+                        <div class="leaf other">
+                            <button on:click=move |_| { camera.set(None); command.run(("chunk_select", json!({"chunk": key}))); }><Icon name="chunk" colour="slate"/>{c.label.clone()}</button>
+                            <span class="grow"></span>
+                            {can.then(|| view! { <button title=t("Elimina il chunk", "Delete the chunk") on:click=move |_| {
+                                if web_sys::window().and_then(|w| w.confirm_with_message(t("Eliminare il chunk e i suoi risultati?", "Delete the chunk and its results?")).ok()) == Some(true) {
+                                    command.run(("chunk_remove", json!({"chunk": key})));
+                                }
+                            }><Icon name="delete" colour="red"/></button> })}
+                        </div>
+                    }
+                }).collect_view()}
                 <details open>
-                    <summary><span class="chev"><Icon name="chevron"/></span><Icon name="chunk" colour="slate"/>"Chunk 1"</summary>
+                    <summary><span class="chev"><Icon name="chevron"/></span><Icon name="chunk" colour="slate"/>
+                        <b>{p.status.chunks.iter().find(|c| c.active).map(|c| c.label.clone()).unwrap_or_else(|| "Chunk 1".into())}</b></summary>
                     <div class="leaf"><Icon name="photos" colour="blue"/><span class="grow">{photos}</span></div>
                     <details>
                         <summary><span class="chev"><Icon name="chevron"/></span><Icon name="marker" colour="indigo"/>
@@ -267,6 +299,17 @@ pub fn Workspace(slug: String) -> impl IntoView {
                         }
                     }).collect_view()}
                 </details>
+                {can.then(|| view! { <button id="chunk-add" on:click=move |_| {
+                    let n = project.get_untracked().map_or(1, |p| p.status.chunks.len()) + 1;
+                    camera.set(None);
+                    command.run(("chunk_add", json!({"label": format!("Chunk {n}")})));
+                }><Icon name="plus"/>{t("Nuovo chunk", "New chunk")}</button> })}
+                {(!p.status.documents.is_empty()).then(|| view! {
+                    <p><b>{t("Documenti", "Documents")}</b></p>
+                    {p.status.documents.iter().map(|d| view! {
+                        <div class="leaf"><Icon name="download"/><a class="grow" href=format!("{}/document/{d}", base.get_value()) download>{d.clone()}</a></div>
+                    }).collect_view()}
+                })}
             </div>
         }.into_any()
     };
@@ -416,7 +459,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
                     <button class="plain" on:click=move |_| tool.set(Tool::Pan)><Icon name="check" colour="green"/>{t("Fatto", "Done")}</button>
                 </Show>
             </div>
-            <div class="stage"><PhotoView url=format!("{}/photo/{cam}", base.get_value()) camera=cam markers=markers tool=tool place=place/></div>
+            <div class="stage"><Canvas url=format!("{}/photo/{cam}", base.get_value()) placing=Signal::derive(move || tool.get() != Tool::Pan) place=place overlay=markers_over(cam, markers, tool)/></div>
         }.into_any()
     };
 
@@ -427,6 +470,16 @@ pub fn Workspace(slug: String) -> impl IntoView {
         }
     });
     on_cleanup(move || escape.remove());
+
+    let plan = Memo::new(move |_| project.with(|p| p.as_ref().and_then(|p| p.status.plan.map(|plan| (plan, p.view)))));
+    let draw_area = move || match plan.get() {
+        Some((plan, version)) => view! {
+            <PlanView url=format!("{}/plan.png?v={version}", base.get_value()) plan=plan database=database locked=locked run=command note=note/>
+        }.into_any(),
+        None => view! { <div class="stage">{empty("ortho", t("Per disegnare serve un DEM o un'ortofoto.", "A DEM or an orthomosaic is needed to draw on."))}</div> }.into_any(),
+    };
+
+    let centre = Memo::new(move |_| (tab.get(), camera.get(), plan.get()));
 
     let dialog_view = move || {
         dialog.get().map(|command| {
@@ -520,23 +573,38 @@ pub fn Workspace(slug: String) -> impl IntoView {
                 </button>
                 <hr/>
                 {toolbar}
+                <hr/>
+                <button id="report" title="Report" disabled=move || locked.get() on:click=move |_| command.run(("report", json!({"language": if italian() { "it" } else { "en" }})))>
+                    <Icon name="import" colour="indigo"/><span class="word">"Report"</span></button>
             </div>
             <aside class="left">
                 <div class="tabs">
-                    <button class:on=move || !references.get() on:click=move |_| references.set(false)>{t("Area di lavoro", "Workspace")}</button>
-                    <button class:on=move || references.get() on:click=move |_| references.set(true)>{t("Riferimenti", "Reference")}</button>
+                    <button role="tab" class:on=move || side.get() == 0 on:click=move |_| side.set(0)>{t("Area di lavoro", "Workspace")}</button>
+                    <button role="tab" class:on=move || side.get() == 1 on:click=move |_| side.set(1)>{t("Riferimenti", "Reference")}</button>
+                    <button role="tab" class:on=move || side.get() == 2 on:click=move |_| side.set(2)>"US"</button>
                 </div>
-                <div class="scroll">{move || if references.get() { reference_panel().into_any() } else { tree().into_any() }}</div>
+                <div class="scroll" style:display=move || if side.get() == 2 { "none" } else { "block" }>
+                    {move || if side.get() == 1 { reference_panel().into_any() } else { tree().into_any() }}
+                </div>
+                <div class="scroll" style:display=move || if side.get() == 2 { "block" } else { "none" }>
+                    <Units base=base.get_value() database=database locked=locked run=command note=note changed=Callback::new(move |()| reload()) matrix=matrix/>
+                </div>
             </aside>
             <main class="view">
                 <div class="tabs">
                     {tab_button(Tab::Model, t("Modello", "Model"))}
                     {tab_button(Tab::Plan, t("Ortofoto / DEM", "Orthomosaic / DEM"))}
                     {tab_button(Tab::Photo, t("Foto", "Photo"))}
+                    {tab_button(Tab::Draw, t("Disegno", "Drawing"))}
                 </div>
-                {move || match tab.get() {
-                    Tab::Photo => photo_area().into_any(),
-                    other => view! { <div class="stage">{move || results(other)}</div> }.into_any(),
+                {move || {
+                    let (which, ..) = centre.get();
+                    // built once for what it shows: a saved change must not reset zoom and drawing
+                    untrack(|| match which {
+                        Tab::Photo => photo_area().into_any(),
+                        Tab::Draw => draw_area().into_any(),
+                        other => view! { <div class="stage">{move || results(other)}</div> }.into_any(),
+                    })
                 }}
             </main>
             <section class="dock">
@@ -545,13 +613,13 @@ pub fn Workspace(slug: String) -> impl IntoView {
                     <button class:on=move || show_log.get() on:click=move |_| show_log.set(true)>{t("Registro", "Log")}</button>
                 </div>
                 <div class="strip" style:display=move || if show_log.get() { "none" } else { "flex" }>
-                    <For each=move || cameras.get() key=|c| (c.0, c.2) let:item>
+                    <For each=move || cameras.get() key=|c| (c.0, c.2, c.3.clone()) let:item>
                         {
-                            let (key, label, aligned) = item;
+                            let (key, label, aligned, thumb) = item;
                             view! {
                                 <button class="thumb" class:on=move || camera.get() == Some(key) title=label.clone()
                                     on:click=move |_| { camera.set(Some(key)); tab.set(Tab::Photo); }>
-                                    <img src=format!("{}/thumb/{key}", base.get_value()) alt="" loading="lazy"/>
+                                    <img src=format!("{}/thumb/{thumb}", base.get_value()) alt="" loading="lazy"/>
                                     <span>{label.clone()}{aligned.then(|| view! { <span class="good">"✓"</span> })}</span>
                                 </button>
                             }
@@ -564,6 +632,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
             </section>
             <footer class="status" aria-live="polite">{status_line}</footer>
             {dialog_view}
+            <Matrix database=database open=matrix/>
         </div>
     }
 }

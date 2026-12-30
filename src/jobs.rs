@@ -120,6 +120,11 @@ impl Jobs {
         lock(&self.jobs).get(slug).map(|j| lock(&j.state).clone()).unwrap_or_default()
     }
 
+    /// A file of the project changed outside a job: its status is asked again.
+    pub fn changed(&self, slug: &str) {
+        lock(&self.status).remove(slug);
+    }
+
     pub fn busy(&self, slug: &str) -> bool {
         self.state(slug).running
     }

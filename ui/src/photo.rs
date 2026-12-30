@@ -1,11 +1,11 @@
-//! One photo: zoom and pan, the markers on it, a click places one.
+//! A picture with zoom and pan, something drawn over it, and clicks in its own pixels: photos and plan.
 use leptos::html;
 use leptos::prelude::*;
 use web_sys::{PointerEvent, WheelEvent};
 
 use crate::api::{t, Marker};
 
-/// What a click on the photo does.
+/// What a click on a photo does.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tool {
     Pan,
@@ -14,13 +14,14 @@ pub enum Tool {
 }
 
 #[component]
-pub fn PhotoView(
+pub fn Canvas(
     url: String,
-    camera: u64,
-    markers: Signal<Vec<Marker>>,
-    tool: RwSignal<Tool>,
-    /// The pixel clicked with a marker tool.
+    /// Clicks are taken (a drag still moves the picture).
+    placing: Signal<bool>,
+    /// The pixel clicked.
     place: Callback<(f64, f64)>,
+    /// What is drawn over the picture, given the size of a screen pixel in its pixels.
+    overlay: Callback<f64, AnyView>,
 ) -> impl IntoView {
     let frame = NodeRef::<html::Div>::new();
     let size = RwSignal::new((0.0_f64, 0.0_f64));
@@ -49,7 +50,7 @@ pub fn PhotoView(
     view! {
         <div
             class="photo"
-            class:placing=move || tool.get() != Tool::Pan
+            class:placing=move || placing.get()
             node_ref=frame
             on:wheel=move |e: WheelEvent| {
                 e.prevent_default();
@@ -71,7 +72,7 @@ pub fn PhotoView(
             on:pointerup=move |e: PointerEvent| {
                 let clicked = drag.get_value().is_some_and(|d| !d.4);
                 drag.set_value(None);
-                if !clicked || tool.get_untracked() == Tool::Pan { return; }
+                if !clicked || !placing.get_untracked() { return; }
                 let (x, y) = local(e.client_x() as f64, e.client_y() as f64);
                 let (ox, oy, s) = at.get_untracked();
                 let (px, py) = ((x - ox) / s, (y - oy) / s);
@@ -80,30 +81,42 @@ pub fn PhotoView(
             }
         >
             <div class="canvas" style=move || { let (x, y, s) = at.get(); format!("transform:translate({x}px,{y}px) scale({s})") }>
-                <img src=url alt=t("Foto", "Photo") draggable="false" on:load=move |e| {
+                <img src=url alt=t("Immagine", "Picture") draggable="false" on:load=move |e| {
                     let image = event_target::<web_sys::HtmlImageElement>(&e);
                     size.set((image.natural_width() as f64, image.natural_height() as f64));
                     fit();
                 }/>
                 <svg width=move || size.get().0 height=move || size.get().1>
-                    {move || {
-                        let k = 1.0 / at.get().2;
-                        let selected = match tool.get() { Tool::Place(m) => Some(m), _ => None };
-                        markers.get().into_iter().filter_map(|m| {
-                            let [x, y] = *m.projections.get(&camera.to_string())?;
-                            let colour = if selected == Some(m.key) { "#ffd400" } else { "#ff3b30" };
-                            Some(view! {
-                                <g stroke=colour stroke-width=2.0 * k fill="none">
-                                    <circle cx=x cy=y r=9.0 * k></circle>
-                                    <path d=format!("M{} {y}h{}M{x} {}v{}", x - 14.0 * k, 28.0 * k, y - 14.0 * k, 28.0 * k)></path>
-                                </g>
-                                <text x=x + 12.0 * k y=y - 10.0 * k fill=colour stroke="#000" stroke-width=3.0 * k
-                                    paint-order="stroke" font-size=14.0 * k>{m.label.clone()}</text>
-                            })
-                        }).collect_view()
-                    }}
+                    {move || overlay.run(1.0 / at.get().2)}
                 </svg>
             </div>
         </div>
     }
+}
+
+/// The markers of photo ``camera``, the chosen one in yellow.
+pub fn markers_over(camera: u64, markers: Signal<Vec<Marker>>, tool: RwSignal<Tool>) -> Callback<f64, AnyView> {
+    Callback::new(move |k: f64| {
+        let selected = match tool.get() {
+            Tool::Place(m) => Some(m),
+            _ => None,
+        };
+        markers
+            .get()
+            .into_iter()
+            .filter_map(|m| {
+                let [x, y] = *m.projections.get(&camera.to_string())?;
+                let colour = if selected == Some(m.key) { "#ffd400" } else { "#ff3b30" };
+                Some(view! {
+                    <g stroke=colour stroke-width=2.0 * k fill="none">
+                        <circle cx=x cy=y r=9.0 * k></circle>
+                        <path d=format!("M{} {y}h{}M{x} {}v{}", x - 14.0 * k, 28.0 * k, y - 14.0 * k, 28.0 * k)></path>
+                    </g>
+                    <text x=x + 12.0 * k y=y - 10.0 * k fill=colour stroke="#000" stroke-width=3.0 * k
+                        paint-order="stroke" font-size=14.0 * k>{m.label.clone()}</text>
+                })
+            })
+            .collect_view()
+            .into_any()
+    })
 }

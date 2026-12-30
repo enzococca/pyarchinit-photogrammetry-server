@@ -2,6 +2,8 @@
 mod api;
 mod icons;
 mod photo;
+mod plan;
+mod units;
 mod workspace;
 
 use leptos::prelude::*;

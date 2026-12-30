@@ -115,3 +115,11 @@ td button{padding:2px 6px;white-space:nowrap}
 .chosen .form{margin:8px 0 0}
 .tools button{padding:4px 8px}
 @media (max-width:1280px){.tools .word{display:none}}
+
+.field.wide{display:block;margin:6px 0;color:var(--dim)}
+.field.wide input{display:block;width:100%;color:var(--text)}
+.dialog.big{width:min(70rem,94vw)}
+.matrix{max-height:70vh;overflow:auto;text-align:center}
+.leaf.other{padding-left:14px}
+.leaf button{padding:1px 4px}
+a.button{display:inline-flex;align-items:center;border:1px solid var(--border);border-radius:6px;padding:4px 10px}
