@@ -13,6 +13,7 @@ use tokio::sync::{watch, Semaphore};
 
 const SOURCE: &str = include_str!("../engine/ppg_web_engine.py");
 const ARCHAEO: &str = include_str!("../engine/ppg_web_archaeo.py");
+const MORE: &str = include_str!("../engine/ppg_web_more.py");
 const LOG: usize = 500;
 const ASK: Duration = Duration::from_secs(120);
 /// Given to a cancelled step to stop by itself before its process is killed.
@@ -79,6 +80,7 @@ impl Jobs {
                 let path = data.join("engine.py");
                 std::fs::write(&path, SOURCE)?;
                 std::fs::write(data.join("ppg_web_archaeo.py"), ARCHAEO)?;
+                std::fs::write(data.join("ppg_web_more.py"), MORE)?;
                 path
             }
         };

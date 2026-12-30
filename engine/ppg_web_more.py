@@ -1,0 +1,202 @@
+"""Drawing, several chunks, processing tools, undo and the forms of the plugins' commands."""
+from __future__ import annotations
+
+import argparse
+import shutil
+from pathlib import Path
+
+
+# ---------------------------------------------------------------------------- drawing
+def _height(chunk, x: float, y: float) -> float:
+    import rasterio
+
+    for name in ("dem",):
+        path = chunk.product_path(name)
+        if path is not None and path.is_file():
+            with rasterio.open(path) as src:
+                value = next(src.sample([(x, y)], masked=True))[0]
+                if value is not None and str(value) != "--":
+                    return float(value)
+    raise ValueError("there is no height there: draw on the surveyed surface, with the DEM built")
+
+
+def drawings(chunk) -> list[dict]:
+    """The free drawings of the chunk, as the plan shows them."""
+    out = []
+    for f in (chunk.meta.get("drawings") or {}).get("free", []):
+        xyz = f.get("xyz") or []
+        points = [xyz] if f.get("kind") == "point" and xyz and not isinstance(xyz[0], (list, tuple)) else xyz
+        out.append({"id": f.get("id"), "kind": f.get("kind"), "name": f.get("name") or "", "layer": f.get("layer") or "",
+                    "points": [[round(float(p[0]), 4), round(float(p[1]), 4)] for p in points]})
+    return out
+
+
+def free_add(chunk, v, progress) -> None:
+    from pyarchinit_photogrammetry.core import free_drawings
+
+    kind, points = v["kind"], v["points"]
+    if kind == "point":
+        points = points[:1]
+    xyz = [[x, y, _height(chunk, x, y)] for x, y in points]
+    free_drawings.add(chunk, kind, xyz, name=v["title"] or "")
+
+
+def spot(chunk, v, progress) -> None:
+    from pyarchinit_photogrammetry.core import free_drawings
+
+    x, y = v["points"][0]
+    z = _height(chunk, x, y)
+    free_drawings.add(chunk, "point", [[x, y, z]], layer="Quote", name=f"q {z:.3f}")
+
+
+def free_remove(chunk, v, progress) -> None:
+    from pyarchinit_photogrammetry.core import free_drawings
+
+    if not free_drawings.remove(chunk, [v["id"]]):
+        raise ValueError("no such drawing")
+
+
+# ---------------------------------------------------------------------------- chunks and photos
+def chunk_align(chunk, v, progress) -> None:
+    from pyarchinit_photogrammetry.engine.chunks import align_chunks
+
+    doc = chunk.document
+    reference = next((c for c in doc.chunks if c.key == v["reference"]), None)
+    others = [c for c in doc.chunks if c is not reference and c.aligned_cameras]
+    if reference is None or not others:
+        raise ValueError("choose the reference chunk, with another aligned one")
+    align_chunks(doc, reference, others, method=v["method"], progress=progress)
+
+
+def chunk_merge(chunk, v, progress) -> None:
+    from pyarchinit_photogrammetry.engine.chunks import merge_chunks
+
+    doc = chunk.document
+    chosen = [c for c in doc.chunks if c.aligned_cameras]
+    if len(chosen) < 2:
+        raise ValueError("at least two aligned chunks are needed")
+    doc.chunk = merge_chunks(doc, chosen, label=v["label"], progress=progress)
+
+
+def photo_enable(chunk, v, progress) -> None:
+    camera = next((c for c in chunk.cameras if c.key == v["camera"]), None)
+    if camera is None:
+        raise ValueError("no such photo")
+    camera.enabled = v["on"]
+
+
+# ---------------------------------------------------------------------------- processing
+def region(chunk, v, progress) -> None:
+    chunk.reset_region("tie_points")
+
+
+def masks(chunk, v, progress) -> None:
+    from pyarchinit_photogrammetry.engine.masks import masks_from_model
+
+    masks_from_model(chunk)
+
+
+def crop(chunk, v, progress) -> None:
+    """Keep what is inside the polygon drawn on the plan."""
+    from shapely.geometry import Polygon
+
+    shape = Polygon(v["points"])
+    if len(v["points"]) < 3 or not shape.is_valid or shape.area <= 0:
+        raise ValueError("a polygon of at least three points that does not cross itself")
+    if v["what"] == "model":
+        chunk.crop_model(shape)
+    else:
+        chunk.crop_point_cloud(region=shape)
+
+
+def colours(chunk, v, progress) -> None:
+    chunk.calibrate_colours(progress=progress)
+
+
+def relief(chunk, v, progress) -> None:
+    chunk.build_relief(v["method"], progress=progress)
+
+
+def fill_voids(chunk, v, progress) -> None:
+    chunk.fill_dem_voids(max_width=v["width"], progress=progress)
+
+
+def precision(chunk, v, progress) -> None:
+    found = chunk.estimate_precision(progress=progress)
+    progress(1.0, f"precision: {found}"[:1500])
+
+
+# ---------------------------------------------------------------------------- undo
+def keep_for_undo(path: Path) -> None:
+    """The project as it was before an edit: one step back. The edits change the project file only."""
+    if path.is_file():
+        shutil.copy(path, path.with_name("undo.ppg"))
+
+
+def forget_undo(path: Path) -> None:
+    path.with_name("undo.ppg").unlink(missing_ok=True)
+
+
+def undo(path: Path) -> None:
+    kept = path.with_name("undo.ppg")
+    if not kept.is_file():
+        raise ValueError("there is no edit to take back")
+    kept.replace(path)
+
+
+# ---------------------------------------------------------------------------- plugin forms
+class _Caught(Exception):
+    def __init__(self, parser):
+        self.parser = parser
+
+
+def _describe(parser: argparse.ArgumentParser) -> dict:
+    out = {"description": parser.description or "", "arguments": [], "commands": []}
+    for action in parser._actions:
+        if isinstance(action, argparse._HelpAction):
+            continue
+        if isinstance(action, argparse._SubParsersAction):
+            helps = {a.dest: a.help or "" for a in action._choices_actions}
+            out["commands"] = [{"name": name, "help": helps.get(name, ""), **_describe(sub)}
+                               for name, sub in action.choices.items()]
+            continue
+        flag = isinstance(action, (argparse._StoreTrueAction, argparse._StoreFalseAction, argparse._StoreConstAction))
+        default = action.default
+        out["arguments"].append({
+            "name": action.dest,
+            "option": action.option_strings[-1] if action.option_strings else None,
+            "help": (action.help or "").replace("%(default)s", str(default)),
+            "required": bool(action.required) if action.option_strings else action.nargs not in ("?", "*"),
+            "flag": flag,
+            "many": action.nargs in ("*", "+"),
+            "choices": [str(c) for c in action.choices] if action.choices else [],
+            "default": None if default in (None, argparse.SUPPRESS) or flag else str(default),
+        })
+    return out
+
+
+def plugin_form(name: str) -> dict:
+    """The arguments of a plugin's command, taken from its own parser: the command is called and stopped as
+    soon as it asks the parser to read the line."""
+    from pyarchinit_photogrammetry.plugins import Manager
+
+    manager = Manager()
+    manager.load()
+    command = manager.commands.get(name)
+    if command is None:
+        raise ValueError("no such plugin command")
+
+    def stop(parser, *args, **kwargs):
+        raise _Caught(parser)
+
+    old = argparse.ArgumentParser.parse_args, argparse.ArgumentParser.parse_known_args
+    argparse.ArgumentParser.parse_args = argparse.ArgumentParser.parse_known_args = stop
+    try:
+        command.function()
+    except _Caught as caught:
+        return _describe(caught.parser)
+    except SystemExit:
+        pass
+    finally:
+        argparse.ArgumentParser.parse_args, argparse.ArgumentParser.parse_known_args = old
+    return {"description": command.help, "arguments": [], "commands": []}  # no parser of its own: a line of text

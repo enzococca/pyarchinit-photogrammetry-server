@@ -402,3 +402,74 @@ def test_the_qgis_package_and_the_live_layers(project, tmp_path):
         z.extractall(tmp_path / "q")
     with sqlite3.connect(next((tmp_path / "q").rglob("*.gpkg"))) as db:
         assert db.execute("SELECT us_s, area_s FROM unita").fetchall() == [("7", "1")]
+
+
+def test_lines_points_spot_heights_and_deleting_drawings(project, tmp_path):
+    ppg, triangle = fresh(project, tmp_path)
+    status = step(ppg, "free_add", kind="line", title="margine", points=triangle[:2])
+    status = step(ppg, "free_add", kind="point", title="", points=[triangle[0], triangle[0]])
+    status = step(ppg, "spot", points=[triangle[2], triangle[2]])
+    kinds = [(d["kind"], d["name"]) for d in status["drawings"]]
+    assert kinds[0] == ("line", "margine") and kinds[1][0] == "point" and kinds[2][1].startswith("q ")
+    assert abs(status["drawings"][0]["points"][0][0] - triangle[0][0]) < 0.001
+    status = step(ppg, "free_remove", id=status["drawings"][0]["id"])
+    assert len(status["drawings"]) == 2
+    step(ppg, "pa_create", site="S")
+    status = step(ppg, "pa_draw", area="1", us="1", tipo="US", points=triangle)
+    status = step(ppg, "pa_erase", gid=status["pyarchinit"]["polygons"][0]["gid"])
+    assert status["pyarchinit"]["polygons"] == [] and [u["us"] for u in status["pyarchinit"]["units"]] == ["1"]
+
+
+def test_undo_takes_back_the_last_edit_and_only_that(project, tmp_path):
+    ppg, triangle = fresh(project, tmp_path)
+    step(ppg, "free_add", kind="line", title="a", points=triangle[:2])
+    step(ppg, "free_add", kind="line", title="b", points=triangle[:2])
+    status = step(ppg, "undo")
+    assert [d["name"] for d in status["drawings"]] == ["a"]
+    assert run("run", ppg, "undo")[0] == 2, "once"
+    step(ppg, "free_add", kind="line", title="c", points=triangle[:2])
+    step(ppg, "dem")
+    assert run("run", ppg, "undo")[0] == 2, "a computation is not undone: its files are replaced"
+
+
+def test_chunks_are_aligned_and_merged_and_photos_switched_off(project, tmp_path):
+    ppg, triangle = fresh(project, tmp_path)
+    folder = tmp_path / "import"
+    import shutil
+
+    folder.mkdir()
+    shutil.copy(project / "p.ppg", folder / "other.ppg")
+    shutil.copytree(project / "p.ppg.files", folder / "other.ppg.files")
+    shutil.copytree(project / "data", folder / "data")
+    code, lines = run("run", ppg, "import_project", "--from", folder, stdin='{"source": "other.ppg"}\n')
+    keys = [c["key"] for c in lines[-1]["result"]["chunks"]]
+    status = step(ppg, "chunk_align", reference=keys[0], method="cameras")
+    status = step(ppg, "chunk_merge", label="Uniti")
+    assert status["chunks"][-1]["label"] == "Uniti" and status["chunks"][-1]["active"] and status["photos"] == 40
+    camera = status["cameras"][0]["key"]
+    status = step(ppg, "photo_enable", camera=camera, on=False)
+    assert status["cameras"][0]["enabled"] is False
+
+
+def test_processing_tools_and_the_crop_drawn_on_the_plan(project, tmp_path):
+    ppg, _ = fresh(project, tmp_path)
+    step(ppg, "region")
+    step(ppg, "relief", method="svf")
+    step(ppg, "fill_voids", width=0.5)
+    step(ppg, "precision")
+    before = next((ppg.parent / "p.ppg.files").rglob("dense*.ply"), None) or next((ppg.parent / "p.ppg.files").rglob("*.ply"))
+    plan = run("status", ppg)[1][0]["plan"]
+    a, _, c, _, e, f = plan["transform"]
+    half = [[c, f], [c + a * plan["width"] / 2, f], [c + a * plan["width"] / 2, f + e * plan["height"]], [c, f + e * plan["height"]]]
+    code, lines = run("run", ppg, "crop", stdin=json.dumps({"points": half, "what": "point_cloud"}) + "\n")
+    assert code == 0, lines[-3:]
+
+
+def test_a_plugin_command_describes_its_form():
+    code, (found,) = run("plugins")
+    if not found:
+        pytest.skip("no plugin installed")
+    named = [p["name"] for p in found]
+    code, (form,) = run("plugin-form", "virtualp" if "virtualp" in named else named[0])
+    assert code == 0 and "arguments" in form and "commands" in form
+    assert run("plugin-form", "rm")[0] == 2

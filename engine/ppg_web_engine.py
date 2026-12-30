@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import ppg_web_archaeo as archaeo  # noqa: E402
+import ppg_web_more as more  # noqa: E402
 
 
 def choice(name, it, en, choices, default=None):
@@ -167,7 +168,7 @@ EDITS = [
     ("import_reference", [text("text", 1_000_000, lines=True)], _import_reference),
 ]
 REQUIRED = {"label", "camera", "x", "y", "marker", "a", "b", "distance", "text", "chunk", "points", "site", "area",
-            "us", "other", "name", "steps", "source"}
+            "us", "other", "name", "steps", "source", "gid", "id", "reference", "on"}
 
 
 def points(name):
@@ -217,7 +218,7 @@ def tidy(doc, root: Path) -> None:
 US = [text("area", 20), text("us", 20), choice("tipo", "Tipo", "Type", ["US", "USM"])]
 # edits of what is on screen name the chunk they were made on
 ON_CHUNK = {"marker_add", "marker_place", "marker_unplace", "marker_reference", "marker_remove", "scalebar",
-            "section", "pa_draw"}
+            "section", "pa_draw", "free_add", "spot", "free_remove", "crop", "photo_enable"}
 RELATIONS = ["Copre", "Coperto da", "Taglia", "Tagliato da", "Riempie", "Riempito da", "Si appoggia a",
              "Gli si appoggia", "Uguale a", "Si lega a"]
 
@@ -239,6 +240,21 @@ ARCHAEO = [
 ]
 
 
+ident = lambda name: text(name, 80)  # noqa: E731
+# edits of drawings, photos and chunks: id, parameters, function
+MORE = [
+    ("free_add", [choice("kind", "Tipo", "Kind", ["line", "polygon", "point"]), text("title", 80, lines=True, default=""), points("points")], more.free_add),
+    ("spot", [points("points")], more.spot),
+    ("free_remove", [ident("id")], more.free_remove),
+    ("chunk_align", [whole("reference"), choice("method", "Metodo", "Method", ["markers", "points", "cameras"])], more.chunk_align),
+    ("chunk_merge", [text("label", 60)], more.chunk_merge),
+    ("photo_enable", [whole("camera"), flag("on")], more.photo_enable),
+    ("crop", [points("points"), choice("what", "Cosa", "What", ["point_cloud", "model"])], more.crop),
+]
+# the edits that change the project file only: the last one can be taken back
+UNDOABLE = {"marker_add", "marker_place", "marker_unplace", "marker_reference", "marker_remove", "scalebar",
+            "import_reference", "free_add", "spot", "free_remove", "photo_enable"}
+
 # the tools of the menu Strumenti: id, Italian, English, parameters, function, how it is called
 TOOLS = [
     ("classify", "Classifica la nuvola (terreno, vegetazione)", "Classify the cloud", [], archaeo.classify, "progress"),
@@ -252,6 +268,14 @@ TOOLS = [
      archaeo.tin, "progress"),
     ("volume", "Volumi", "Volumes", [number("plane", "Quota del piano (m, vuoto: punto più basso)", "Plane height (m)", -1e5, 1e5)],
      archaeo.volume, True),
+    ("region", "Regione attorno ai punti di legame", "Region around the tie points", [], more.region, "progress-chunk"),
+    ("masks", "Maschere dal modello", "Masks from the model", [], more.masks, "progress-chunk"),
+    ("colours", "Calibra i colori delle foto", "Calibrate the photo colours", [], more.colours, "progress-chunk"),
+    ("relief", "Visualizzazione del rilievo", "Relief visualisation",
+     [choice("method", "Metodo", "Method", ["svf", "openness_pos", "openness_neg", "slrm", "msrm", "multi_hillshade"])], more.relief, "progress-chunk"),
+    ("fill_voids", "Interpola i vuoti del DEM", "Fill the voids of the DEM", [number("width", "Larghezza massima (m)", "Widest (m)", 0.01, 1000.0, 1.0)],
+     more.fill_voids, "progress-chunk"),
+    ("precision", "Stima la precisione", "Estimate the precision", [], more.precision, "progress-chunk"),
     ("export", "Esporta", "Export", [choice("what", "Cosa", "What", [*archaeo.EXPORTS, "qgis"])], archaeo.export_product, True),
 ]
 
@@ -286,7 +310,9 @@ def schema():
             + [{"id": "batch", "it": "Elaborazione batch", "en": "Batch processing", "params": [steps("steps"), flag("all_chunks")],
                 "hidden": True, "batch": True}]
             + [{"id": i, "it": it, "en": en, "params": params, "hidden": True, "tool": True} for i, it, en, params, *_ in TOOLS]
-            + [{"id": i, "it": i, "en": i, "params": params, "hidden": True} for i, params, *_ in EDITS + ARCHAEO])
+            + [{"id": i, "it": i, "en": i, "params": params, "hidden": True} for i, params, *_ in EDITS + ARCHAEO + MORE]
+            + [{"id": "pa_erase", "it": "pa_erase", "en": "pa_erase", "params": [whole("gid")], "hidden": True},
+               {"id": "undo", "it": "Annulla", "en": "Undo", "params": [], "hidden": True}])
 
 
 def every():
@@ -295,6 +321,9 @@ def every():
             **{a[0]: (a[1], a[2], True, a[3]) for a in ARCHAEO},
             **{t[0]: (t[3], t[4], False, t[5]) for t in TOOLS},
             "batch": ([steps("steps"), flag("all_chunks")], None, True, False),
+            **{m[0]: (m[1], m[2], True, False) for m in MORE},
+            "pa_erase": ([whole("gid")], archaeo.erase, True, True),
+            "undo": ([], None, True, False),
             "import_project": ([text("source", 500)], None, True, False)}
 
 
@@ -327,6 +356,7 @@ def values(params, given, required=False) -> dict:
                     not p["lines"] and not value.isprintable()):
                 raise ValueError(f"{p['name']}: a text of at most {p['max']} characters")
         elif p["kind"] == "flag":
+            value = bool(value) if value is None else value
             if not isinstance(value, bool):
                 raise ValueError(f"{p['name']}: true or false")
         elif p["kind"] == "choice":
@@ -341,7 +371,7 @@ def values(params, given, required=False) -> dict:
 
 def status(path: Path, doc=None) -> dict:
     empty = {"photos": 0, "aligned": 0, "products": [], "files": {}, "cameras": [], "markers": [], "scalebars": [],
-             "chunks": [], "documents": [], "plan": None, "pyarchinit": None}
+             "chunks": [], "documents": [], "plan": None, "pyarchinit": None, "drawings": [], "undo": False}
     if not path.exists():
         return empty
     import pyarchinit_photogrammetry as ppg
@@ -361,11 +391,12 @@ def status(path: Path, doc=None) -> dict:
     label = {m.key: m.label for m in chunk.markers}
     return {"photos": len(chunk.cameras), "aligned": len(aligned), "products": list(files),
             "chunks": [{"key": c.key, "label": c.label, "active": c.key == chunk.key} for c in doc.chunks],
-            "documents": archaeo.documents(path.parent), "pyarchinit": archaeo.summary(chunk, path.parent),
+            "documents": archaeo.documents(path.parent), "drawings": more.drawings(chunk),
+            "undo": path.with_name("undo.ppg").is_file(), "pyarchinit": archaeo.summary(chunk, path.parent),
             "plan": archaeo.current_plan(chunk, path.parent),
             # relative to the project's folder: what may be downloaded
             "files": {n: p.relative_to(root).as_posix() for n, p in files.items() if p.is_relative_to(root)},
-            "cameras": [{"key": c.key, "label": c.label, "file": Path(c.path).name, "thumb": f"{chunk.key}_{c.key}.jpg", "aligned": c.key in aligned}
+            "cameras": [{"key": c.key, "label": c.label, "file": Path(c.path).name, "thumb": f"{chunk.key}_{c.key}.jpg", "enabled": c.enabled, "aligned": c.key in aligned}
                         for c in chunk.cameras],
             "markers": [{"key": m.key, "label": m.label, "check": m.checkpoint, "reference": m.reference.location,
                          "error": errors.get(m.label),
@@ -549,6 +580,13 @@ def main(argv) -> int:
     if argv[:1] == ["commands"]:
         say(schema())
         return 0
+    if argv[:1] == ["plugin-form"]:
+        try:
+            say(more.plugin_form(argv[1]))
+        except ValueError as error:
+            say({"type": "error", "message": str(error)})
+            return 2
+        return 0
     if argv[:1] == ["importable"]:
         say(archaeo.importable(Path(argv[1])))
         return 0
@@ -624,6 +662,17 @@ def main(argv) -> int:
             return 0
         if on is not None and on != chunk.key:
             raise ValueError("the chunk shown is not the active one any more: reload the page")
+        if argv[2] == "undo":
+            more.undo(path)
+            doc = ppg.Document.open(path)
+            chunk = doc.chunk
+            archaeo.plan(chunk, path.parent)
+            say({"type": "done", "result": status(path, doc)})
+            return 0
+        if argv[2] in UNDOABLE:
+            more.keep_for_undo(path)
+        else:
+            more.forget_undo(path)
         if argv[2] == "batch":
             _batch(doc, values_of, progress, lambda: doc.save(path))
             chunk = doc.chunk
@@ -636,12 +685,19 @@ def main(argv) -> int:
             chunk = doc.chunk
             for other in doc.chunks:
                 thumbnails(other, path.parent / "thumbs")
+        elif command[3] == "progress-chunk":
+            command[1](chunk, values_of, progress)
         elif command[3] == "progress":
             command[1](chunk, path.parent, values_of, progress)
         elif command[3]:
             command[1](chunk, path.parent, values_of)
         else:
             command[1](chunk, values_of, progress)
+        chunk = doc.chunk
+        if argv[2] in ("chunk_align", "chunk_merge", "crop", "fill_voids"):
+            chunk.meta["web_frame"] = archaeo.frame(chunk)
+            archaeo.plan(chunk, path.parent)
+            thumbnails(chunk, path.parent / "thumbs")
         if argv[2] in {c[0] for c in COMMANDS}:
             progress.check()  # a long step cancelled is not saved; an edit already made is
         if argv[2] in ("dem", "ortho"):
@@ -655,7 +711,7 @@ def main(argv) -> int:
         thumbnails(doc.chunk, path.parent / "thumbs")  # for projects whose photos came without
         if argv[2] in ("dem", "ortho", "chunk_select", "chunk_remove", "chunk_add", "georef", "import_reference"):
             archaeo.plan(doc.chunk, path.parent)
-        if "--site" in argv and (argv[2] in {c[0] for c in COMMANDS} or argv[2] in ("classify", "clean", "batch", "import_project") or argv[2].startswith("chunk_")):
+        if "--site" in argv and (argv[2] in {c[0] for c in COMMANDS} or argv[2] in ("classify", "clean", "batch", "import_project", "chunk_align", "chunk_merge", "crop", "fill_voids") or argv[2].startswith("chunk_")):
             title = argv[argv.index("--title") + 1] if "--title" in argv else None
             site(doc, Path(argv[argv.index("--site") + 1]), title)
         if archaeo.database(path.parent).is_file():

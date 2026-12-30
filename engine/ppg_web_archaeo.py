@@ -308,7 +308,7 @@ def summary(chunk, root: Path) -> dict | None:
             if local and unit.attributes.get("nome_doc") not in (None, chunk.label):
                 continue
             for part in getattr(unit.geometry, "geoms", [unit.geometry]):
-                polygons.append({"us": unit.us, "area": unit.area, "tipo": unit.tipo,
+                polygons.append({"us": unit.us, "area": unit.area, "tipo": unit.tipo, "gid": int(unit.attributes.get("gid") or 0),
                                  "points": [[round(x, 4), round(y, 4)] for x, y, *_ in part.exterior.coords]})
         return {"site": site, "units": units, "polygons": polygons}
     except Exception as error:  # a database that cannot be read is said, the rest of the project is shown
@@ -521,3 +521,9 @@ def drawings_to_database(chunk, root: Path, site: str) -> int:
         unit.sito, unit.area = site, str(unit.area or "1")
     pa.publish_units(drawn, site, crs=chunk.crs, nome_doc=chunk.label)
     return len(drawn)
+
+
+def erase(chunk, root: Path, v: dict) -> None:
+    """One polygon off the plan; the form of its unit stays."""
+    if not _open(root).delete_unit(int(v["gid"])):
+        raise ValueError("no such polygon")
