@@ -473,3 +473,47 @@ def test_a_plugin_command_describes_its_form():
     code, (form,) = run("plugin-form", "virtualp" if "virtualp" in named else named[0])
     assert code == 0 and "arguments" in form and "commands" in form
     assert run("plugin-form", "rm")[0] == 2
+
+
+def test_undo_never_takes_back_an_upload_and_a_refused_edit_keeps_it(project, tmp_path):
+    ppg, triangle = fresh(project, tmp_path)
+    step(ppg, "free_add", kind="line", title="a", points=triangle[:2])
+    assert run("run", ppg, "free_remove", stdin='{"id": "nothing"}\n')[0] == 2
+    assert [d["name"] for d in step(ppg, "undo")["drawings"]] == [], "the step was not spent by the refused edit"
+    step(ppg, "free_add", kind="line", title="a", points=triangle[:2])
+    folder = tmp_path / "more"
+    folder.mkdir()
+    from PIL import Image
+
+    Image.new("RGB", (64, 48), (0, 128, 0)).save(folder / "green.jpg")
+    assert run("add", ppg, folder)[0] == 0
+    status = run("status", ppg)[1][0]
+    assert status["photos"] == 21 and status["undo"] is False
+
+
+def test_a_plan_of_the_old_frame_is_not_offered_after_align_or_georeference(project, tmp_path):
+    ppg, _ = fresh(project, tmp_path)
+    step(ppg, "detect", type="aruco_4x4_50")
+    step(ppg, "import_reference", text=(project / "data" / "gcp.csv").read_text())
+    step(ppg, "georef")
+    assert run("status", ppg)[1][0]["plan"] is None
+    step(ppg, "fill_voids", width=0.5)
+    assert run("status", ppg)[1][0]["plan"] is None, "an old DEM is not made current by filling it"
+    code, lines = run("run", ppg, "ortho", stdin="{}\n")
+    assert code == 2 and "DEM" in lines[-1]["message"]
+    status = step(ppg, "batch", steps=["dem", "ortho"], all_chunks=False)
+    assert status["plan"] is not None
+
+
+def test_import_from_the_command_line_keeps_every_chunk_and_takes_any_title(project, tmp_path):
+    import shutil
+
+    ppg, triangle = fresh(project, tmp_path)
+    source = tmp_path / "w" / "source.ppg"
+    shutil.copy(ppg, source)
+    shutil.copytree(ppg.parent / "p.ppg.files", source.with_name("source.ppg.files"))
+    target = tmp_path / "web" / "project.ppg"
+    code, lines = run("import", target, source, "--title", "Tell X 2024/2025")
+    assert code == 0, lines[-3:]
+    status = lines[-1]["result"]
+    assert status["photos"] == 20 and {"dem", "orthomosaic"} <= set(status["products"]) and status["plan"]

@@ -128,9 +128,16 @@ def precision(chunk, v, progress) -> None:
 
 # ---------------------------------------------------------------------------- undo
 def keep_for_undo(path: Path) -> None:
-    """The project as it was before an edit: one step back. The edits change the project file only."""
+    """The project as it is before an edit, aside until the edit is saved (:func:`commit_undo`). The edits
+    change the project file only."""
     if path.is_file():
-        shutil.copy(path, path.with_name("undo.ppg"))
+        shutil.copy(path, path.with_name("undo.next"))
+
+
+def commit_undo(path: Path) -> None:
+    aside = path.with_name("undo.next")
+    if aside.is_file():
+        aside.replace(path.with_name("undo.ppg"))
 
 
 def forget_undo(path: Path) -> None:
@@ -162,6 +169,11 @@ def _describe(parser: argparse.ArgumentParser) -> dict:
             continue
         flag = isinstance(action, (argparse._StoreTrueAction, argparse._StoreFalseAction, argparse._StoreConstAction))
         default = action.default
+        if isinstance(action, getattr(argparse, "BooleanOptionalAction", ())):
+            # --x or --no-x: chosen as they are written, or neither
+            out["arguments"].append({"name": action.dest, "option": None, "help": action.help or "", "required": False,
+                                     "flag": False, "many": False, "choices": list(action.option_strings), "default": None})
+            continue
         out["arguments"].append({
             "name": action.dest,
             "option": action.option_strings[-1] if action.option_strings else None,

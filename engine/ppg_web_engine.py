@@ -153,7 +153,7 @@ COMMANDS = [
     ("dem", "DEM", "DEM", [number("resolution", "Risoluzione (m)", "Resolution (m)", 0.0001, 100.0)],
      lambda c, v, p: c.build_dem(resolution=v["resolution"], progress=p)),
     ("ortho", "Ortofoto", "Orthomosaic", [number("resolution", "Risoluzione (m)", "Resolution (m)", 0.0001, 100.0)],
-     lambda c, v, p: c.build_orthomosaic(resolution=v["resolution"], progress=p)),
+     lambda c, v, p: (current_dem(c), c.build_orthomosaic(resolution=v["resolution"], progress=p))),
 ]
 
 # edits made by hand in the views: the same checks, no button of their own
@@ -211,8 +211,13 @@ def tidy(doc, root: Path) -> None:
     for name in set(names) - used:
         photo = root / "photos" / name
         if photo.is_file():
-            (root / "photos" / "removed").mkdir(exist_ok=True)
-            photo.replace(root / "photos" / "removed" / name)
+            aside = root / "photos" / "removed"
+            aside.mkdir(exist_ok=True)
+            target, k = aside / name, 1
+            while target.exists() or target.is_symlink():
+                k += 1
+                target = aside / f"{Path(name).stem} ({k}){Path(name).suffix}"
+            photo.replace(target)
 
 
 US = [text("area", 20), text("us", 20), choice("tipo", "Tipo", "Type", ["US", "USM"])]
@@ -283,6 +288,18 @@ TOOLS = [
 STEPS = [c[0] for c in COMMANDS]
 
 
+def current_dem(chunk) -> None:
+    """The orthomosaic is made on the DEM: one of a frame the chunk has left would put it elsewhere."""
+    if chunk.meta.get("dem_frame", archaeo.frame(chunk)) != archaeo.frame(chunk):
+        raise ValueError("the chunk moved since its DEM was built: build the DEM again")
+
+
+def built(chunk, what: str) -> None:
+    if what == "dem":
+        chunk.meta["dem_frame"] = archaeo.frame(chunk)
+    chunk.meta["web_frame"] = archaeo.frame(chunk)
+
+
 def steps(name):
     return {"name": name, "it": "Passi", "en": "Steps", "kind": "steps", "choices": STEPS, "default": None}
 
@@ -292,6 +309,7 @@ def _batch(doc, v, progress, save):
     chosen = [c for c in COMMANDS if c[0] in v["steps"]]
     chunks = list(doc.chunks) if v["all_chunks"] else [doc.chunk]
     total, done = len(chosen) * len(chunks), 0
+    active = doc.chunk
     for chunk in chunks:
         doc.chunk = chunk
         for command in chosen:
@@ -300,9 +318,12 @@ def _batch(doc, v, progress, save):
             command[4](chunk, values(command[3], {}), part)
             progress.check()
             if command[0] in ("dem", "ortho"):
-                chunk.meta["web_frame"] = archaeo.frame(chunk)
+                built(chunk, command[0])
+            doc.chunk = active  # saved as the person left it, also if a later step stops the batch
             save()
+            doc.chunk = chunk
             done += 1
+    doc.chunk = active
 
 
 def schema():
@@ -528,6 +549,8 @@ def run_outside(action, argv, say) -> int:
         # after "--" nothing is read as an option
         command = program("assistant", "ask", "--kind", argv[2], "--lang", language, "--", str(path.resolve()), question)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if action == "plugin":
+        more.forget_undo(path)  # it may change the project
     code = follow(command, path.parent, say)
     if code == 3:
         say({"type": "cancelled"})
@@ -554,9 +577,9 @@ def import_project(argv, say) -> int:
         chunk = doc.chunk
         progress(0.7, "plan and drawings")
         archaeo.plan(chunk, target.parent)
-        for drawn in doc.chunks:
-            if archaeo.drawings_to_database(drawn, target.parent, title):
-                break
+        archaeo.drawings_to_database(doc.chunks, target.parent, title)
+        if archaeo.database(target.parent).is_file():
+            archaeo.write_live(chunk, target.parent)
         if "--site" in argv:
             progress(0.75, "views (plan and 3D)")
             site(doc, Path(argv[argv.index("--site") + 1]), title)
@@ -598,7 +621,9 @@ def main(argv) -> int:
         path = Path(argv[1])
         try:
             doc = ppg.Document.open(path) if path.exists() else ppg.Document()
-            archaeo.import_database(doc.chunk or doc.add_chunk("Chunk 1"), path.parent, Path(argv[2]))
+            chunk = doc.chunk or doc.add_chunk("Chunk 1")
+            archaeo.import_database(chunk, path.parent, Path(argv[2]))
+            archaeo.write_live(chunk, path.parent)
         except Exception as error:
             traceback.print_exc()
             say({"ok": False, "message": str(error).replace(str(path.parent.resolve()), "")})
@@ -655,8 +680,13 @@ def main(argv) -> int:
         if action == "add":
             if not path.exists():
                 doc.save(path)
+            before = {c.key for c in chunk.cameras}
             add(chunk, Path(argv[2]), progress)
+            more.forget_undo(path)
             doc.save(path)
+            for camera in chunk.cameras:  # a key used before must not keep that photo's picture
+                if camera.key not in before:
+                    (path.parent / "thumbs" / f"{chunk.key}_{camera.key}.jpg").unlink(missing_ok=True)
             thumbnails(chunk, path.parent / "thumbs")
             say({"type": "done", "result": {"photos": len(chunk.cameras)}})
             return 0
@@ -695,21 +725,24 @@ def main(argv) -> int:
             command[1](chunk, values_of, progress)
         chunk = doc.chunk
         if argv[2] in ("chunk_align", "chunk_merge", "crop", "fill_voids"):
-            chunk.meta["web_frame"] = archaeo.frame(chunk)
             archaeo.plan(chunk, path.parent)
             thumbnails(chunk, path.parent / "thumbs")
         if argv[2] in {c[0] for c in COMMANDS}:
             progress.check()  # a long step cancelled is not saved; an edit already made is
-        if argv[2] in ("dem", "ortho"):
-            doc.chunk.meta["web_frame"] = archaeo.frame(doc.chunk)
+        if argv[2] == "dem":
+            built(doc.chunk, "dem")
+        if argv[2] == "ortho":
+            built(doc.chunk, "ortho")
         doc.save(path)
         if argv[2] == "import_project":
             archaeo.plan(doc.chunk, path.parent)
             doc.save(path)
+        if argv[2] in UNDOABLE:
+            more.commit_undo(path)
         if "web_removed" in doc.meta:
             tidy(doc, path.parent)
         thumbnails(doc.chunk, path.parent / "thumbs")  # for projects whose photos came without
-        if argv[2] in ("dem", "ortho", "chunk_select", "chunk_remove", "chunk_add", "georef", "import_reference"):
+        if argv[2] in ("dem", "ortho", "chunk_select", "chunk_remove", "chunk_add", "georef", "import_reference", "batch"):
             archaeo.plan(doc.chunk, path.parent)
         if "--site" in argv and (argv[2] in {c[0] for c in COMMANDS} or argv[2] in ("classify", "clean", "batch", "import_project", "chunk_align", "chunk_merge", "crop", "fill_voids") or argv[2].startswith("chunk_")):
             title = argv[argv.index("--title") + 1] if "--title" in argv else None

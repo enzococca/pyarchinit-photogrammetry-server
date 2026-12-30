@@ -132,9 +132,15 @@ pub fn PluginForm(all: Vec<(String, String)>, close: Callback<()>, start: Callba
                     }.into_any(),
                     Some(f) => {
                         let commands = f.commands.clone();
+                        let general_names = StoredValue::new(f.arguments.iter().map(|a| a.name.clone()).collect::<Vec<_>>());
                         let general = f.arguments.iter().cloned().map(field).collect_view();
                         let actions = (!f.commands.is_empty()).then(|| view! {
-                            <label>{t("Azione", "Action")}<select id="plugin-sub" on:change=move |e| sub.set(event_target_value(&e))>
+                            <label>{t("Azione", "Action")}<select id="plugin-sub" on:change=move |e| {
+                                // the fields of the other action are empty: what was typed there must not be sent
+                                let keep = general_names.get_value();
+                                typed.update_value(|m| m.retain(|k, _| keep.contains(k)));
+                                sub.set(event_target_value(&e));
+                            }>
                                 {f.commands.iter().map(|c| view! { <option value=c.name.clone()>{if c.help.is_empty() { c.name.clone() } else { format!("{} – {}", c.name, c.help) }}</option> }).collect_view()}
                             </select></label>
                         });

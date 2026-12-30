@@ -396,27 +396,42 @@ def export_product(chunk, root: Path, v: dict) -> None:
 
 # ---------------------------------------------------------------------------- an existing project
 def import_project(target: Path, source: Path, progress):
-    """A copy of the project ``source`` (file and files folder; cloned where the disk can) as ``target``. The
-    photos are not copied: a link to each in ``photos/`` and the project points there. ``source`` is only read."""
+    """A copy of the project ``source`` (.ppg, .psx, WebODM) as ``target``, made by the program's own append,
+    which carries the products wherever they are. The photos are not copied: a link to each in ``photos/``.
+    ``source`` is only read. What a failed import made is removed."""
     import pyarchinit_photogrammetry as ppg
+    from pyarchinit_photogrammetry.core.append import append_projects
 
     if target.exists():
         raise ValueError("this web project already has a project file: import into a new one")
-    source = source.resolve()
-    original = ppg.Document.open(source)
-    wanted = [(c.key, cam.key, cam.image_path(source.parent).resolve()) for c in original.chunks for cam in c.cameras]
     target.parent.mkdir(parents=True, exist_ok=True)
-    files, copied = source.with_name(source.name + ".files"), target.with_name(target.name + ".files")
-    progress(0.02, f"copying the project ({len(original.chunks)} chunks, {len(wanted)} photos)")
-    if files.is_dir():
-        clone = ["cp", "-Rc" if sys.platform == "darwin" else "-R", str(files), str(copied)]
-        if os.name == "nt" or subprocess.run(clone, capture_output=True).returncode:
-            shutil.copytree(files, copied, dirs_exist_ok=True)
-    shutil.copy(source, target)
-    doc = ppg.Document.open(target)
-    link_photos(doc, target, {(c, k): p for c, k, p in wanted})
-    doc.save(target)
+    try:
+        doc = ppg.Document()
+        doc.save(target)
+        results = append_projects(doc, [source.resolve()], progress=progress)
+        failed = [r.error for r in results if r.error]
+        if failed or not doc.chunks:
+            raise ValueError("; ".join(failed) or "nothing was imported")
+        take_in(doc, target, list(doc.chunks), progress)
+        doc.chunk = doc.chunks[0]
+        doc.save(target)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        shutil.rmtree(target.with_name(target.name + ".files"), ignore_errors=True)
+        raise
     return doc
+
+
+def take_in(doc, target: Path, new: list, progress) -> None:
+    """The chunks that came in: their photos linked, their products marked as of the frame they are in."""
+    inside = target.parent.resolve() / "photos"
+    paths = {(c.key, cam.key): cam.image_path(doc.path.parent) for c in new for cam in c.cameras}
+    missing = sum(1 for p in paths.values() if not p.is_file())
+    if missing:
+        progress(1.0, f"{missing} photos are not reachable now: their places are kept, connect the disk to see them")
+    link_photos(doc, target, {k: p.resolve() for k, p in paths.items() if not p.resolve().is_relative_to(inside)})
+    for chunk in new:
+        chunk.meta["web_frame"] = chunk.meta["dem_frame"] = frame(chunk)
 
 
 def link_photos(doc, target: Path, paths: dict) -> None:
@@ -460,12 +475,12 @@ def append(doc, target: Path, folder: Path, source: str, progress) -> None:
     new = [c for c in doc.chunks if c.key not in before]
     if failed or not new:
         raise ValueError("; ".join(failed) or "nothing was imported")
-    outside = {(c.key, cam.key): cam.image_path(doc.path.parent).resolve() for c in new for cam in c.cameras}
-    link_photos(doc, target, {k: p for k, p in outside.items() if not p.is_relative_to(target.parent.resolve() / "photos")})
+    take_in(doc, target, new, progress)
     # a chunk with nothing in it gives way to what comes in
     for empty in [c for c in doc.chunks if c.key in before and not c.cameras and not c.products and len(doc.chunks) > len(new)]:
         doc.chunks.remove(empty)
     doc.chunk = new[0]
+    drawings_to_database(new, target.parent, new[0].label)
 
 
 # ------------------------------------------------ layers: live for QGIS and RustGIS, and a package
@@ -505,22 +520,30 @@ def qgis_package(chunk, root: Path, target: Path) -> None:
 
 
 
-def drawings_to_database(chunk, root: Path, site: str) -> int:
-    """The units drawn in the chunk, in a PyArchInit database of the web project (none yet)."""
+def drawings_to_database(chunks: list, root: Path, title: str) -> int:
+    """The units drawn in ``chunks``, in the PyArchInit database of the web project (made if there is none)."""
     from pyarchinit_photogrammetry.archaeo.stratigraphy import UnitPolygon
 
-    drawn = [UnitPolygon.from_dict(d) for d in (chunk.meta.get("drawings") or {}).get("units", [])]
-    drawn = [u for u in drawn if u.us]
-    if not drawn or database(root).exists():
-        return 0
-    create(chunk, root, {"site": _site_name(site)})
-    pa = _open(root)
-    for unit in drawn:
-        if pa.us_record(site, str(unit.area or "1"), str(unit.us), unit.tipo or "US") is None:
-            pa.create_us(site, str(unit.area or "1"), str(unit.us), unit.tipo or "US")
-        unit.sito, unit.area = site, str(unit.area or "1")
-    pa.publish_units(drawn, site, crs=chunk.crs, nome_doc=chunk.label)
-    return len(drawn)
+    found = 0
+    for chunk in chunks:
+        drawn = [UnitPolygon.from_dict(d) for d in (chunk.meta.get("drawings") or {}).get("units", [])]
+        drawn = [u for u in drawn if u.us]
+        if not drawn:
+            continue
+        if not database(root).exists():
+            create(chunk, root, {"site": re.sub(r"[/\\:]|\.\.", "-", title).strip() or "site"})
+        if _local(root) != (_epsg(chunk) is None):
+            continue  # its coordinates cannot be laid beside the others
+        pa = _open(root)
+        site = _site(pa)
+        for unit in drawn:
+            unit.area = str(unit.area or "1")
+            unit.sito = site
+            if pa.us_record(site, unit.area, str(unit.us), unit.tipo or "US") is None:
+                pa.create_us(site, unit.area, str(unit.us), unit.tipo or "US")
+        pa.publish_units(drawn, site, crs=chunk.crs, nome_doc=chunk.label)
+        found += len(drawn)
+    return found
 
 
 def erase(chunk, root: Path, v: dict) -> None:
