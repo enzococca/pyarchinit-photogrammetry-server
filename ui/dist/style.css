@@ -114,7 +114,6 @@ td button{padding:2px 6px;white-space:nowrap}
 .chosen .tick{display:flex;gap:6px;align-items:center;margin:8px 0}
 .chosen .form{margin:8px 0 0}
 .tools button{padding:4px 8px}
-@media (max-width:1280px){.tools .word{display:none}}
 
 .field.wide{display:block;margin:6px 0;color:var(--dim)}
 .field.wide input{display:block;width:100%;color:var(--text)}
@@ -127,3 +126,7 @@ a.button{display:inline-flex;align-items:center;border:1px solid var(--border);b
 textarea{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--border);border-radius:6px;width:100%;padding:6px 8px;resize:vertical}
 .answer{max-height:45vh;overflow:auto;background:var(--alt);border-radius:6px;padding:8px;margin:8px 0;font-family:inherit;font-size:13px}
 .dialog.big label input,.dialog.big label select{width:100%}
+.tools{gap:0;overflow-y:hidden}
+.tools button{padding:4px 5px;font-size:12px;gap:4px}
+.tools hr{margin:0 3px}
+@media (max-width:1400px){.tools .word{display:none}}
