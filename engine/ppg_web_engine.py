@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import threading
 import traceback
 from pathlib import Path
@@ -28,6 +29,84 @@ def choice(name, it, en, choices, default=None):
 def number(name, it, en, low, high, default=None):
     """``default`` None: left to the program."""
     return {"name": name, "it": it, "en": en, "kind": "number", "min": low, "max": high, "default": default}
+
+
+def whole(name, default=None):
+    return {"name": name, "it": name, "en": name, "kind": "number", "min": 0, "max": 2**31, "default": default}
+
+
+def text(name, length, lines=False, default=None):
+    return {"name": name, "it": name, "en": name, "kind": "text", "max": length, "lines": lines, "default": default}
+
+
+def flag(name):
+    return {"name": name, "it": name, "en": name, "kind": "flag", "default": False}
+
+
+COORDINATE = (-1e8, 1e8)
+
+
+def pixel(name):
+    return number(name, name, name, -1e6, 1e6)
+
+
+def _camera(chunk, key):
+    found = next((c for c in chunk.cameras if c.key == key), None)
+    if found is None:
+        raise ValueError("no such photo")
+    return found
+
+
+def _marker(chunk, key):
+    found = next((m for m in chunk.markers if m.key == key), None)
+    if found is None:
+        raise ValueError("no such marker")
+    return found
+
+
+def _retriangulate(chunk):
+    if chunk.aligned_cameras:
+        chunk.triangulate_markers()
+
+
+def _marker_add(chunk, v, progress):
+    camera = _camera(chunk, v["camera"])
+    marker = chunk.add_marker(v["label"])
+    chunk.add_marker_projection(marker, camera, v["x"], v["y"])
+    _retriangulate(chunk)
+
+
+def _marker_place(chunk, v, progress):
+    chunk.add_marker_projection(_marker(chunk, v["marker"]), _camera(chunk, v["camera"]), v["x"], v["y"])
+    _retriangulate(chunk)
+
+
+def _marker_unplace(chunk, v, progress):
+    _marker(chunk, v["marker"]).projections.pop(v["camera"], None)
+    _retriangulate(chunk)
+
+
+def _marker_reference(chunk, v, progress):
+    marker = _marker(chunk, v["marker"])
+    given = [v["x"], v["y"], v["z"]]
+    marker.reference.location = None if None in given else given
+    marker.checkpoint = v["check"]
+
+
+def _scalebar(chunk, v, progress):
+    chunk.add_scalebar(_marker(chunk, v["a"]), _marker(chunk, v["b"]), v["distance"])
+
+
+def _import_reference(chunk, v, progress):
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "reference.csv"
+        path.write_text(v["text"], encoding="utf-8")
+        chunk.import_reference(path)
+
+
+def _georef(chunk, v, progress):
+    report = chunk.update_transform()
+    progress(1.0, f"{report.get('method')}: control RMSE {report.get('control_rmse')}")
 
 
 QUALITIES = ["highest", "high", "medium", "low", "lowest"]
@@ -47,7 +126,12 @@ def _dense(chunk, v, progress):
 
 # id, Italian, English, parameters, what it does
 COMMANDS = [
+    ("detect", "Rileva i target", "Detect targets",
+     [choice("type", "Tipo", "Type", ["aruco_4x4_50", "aruco_5x5_100", "apriltag_36h11", "circular12", "circular16", "circular20"])],
+     lambda c, v, p: c.detect_markers(v["type"], progress=p)),
     ("align", "Allinea le foto", "Align photos", [choice("quality", "Accuratezza", "Accuracy", QUALITIES, "high")], _align),
+    ("optimize", "Ottimizza le camere", "Optimize cameras", [], lambda c, v, p: c.optimize_cameras(progress=p)),
+    ("georef", "Georeferenzia e scala", "Georeference and scale", [], _georef),
     ("dense", "Nuvola densa", "Dense cloud",
      [choice("quality", "Qualità", "Quality", QUALITIES, "medium"),
       choice("filter", "Filtro", "Filtering", ["mild", "moderate", "aggressive", "disabled"], "moderate")], _dense),
@@ -64,19 +148,47 @@ COMMANDS = [
      lambda c, v, p: c.build_orthomosaic(resolution=v["resolution"], progress=p)),
 ]
 
+# edits made by hand in the views: the same checks, no button of their own
+EDITS = [
+    ("marker_add", [text("label", 60), whole("camera"), pixel("x"), pixel("y")], _marker_add),
+    ("marker_place", [whole("marker"), whole("camera"), pixel("x"), pixel("y")], _marker_place),
+    ("marker_unplace", [whole("marker"), whole("camera")], _marker_unplace),
+    ("marker_reference", [whole("marker"), number("x", "x", "x", *COORDINATE), number("y", "y", "y", *COORDINATE),
+                          number("z", "z", "z", *COORDINATE), flag("check")], _marker_reference),
+    ("marker_remove", [whole("marker")], lambda c, v, p: c.remove_markers([_marker(c, v["marker"])])),
+    ("scalebar", [whole("a"), whole("b"), number("distance", "distance", "distance", 1e-4, 1e6)], _scalebar),
+    ("import_reference", [text("text", 1_000_000, lines=True)], _import_reference),
+]
+REQUIRED = {"label", "camera", "x", "y", "marker", "a", "b", "distance", "text"}
+
 
 def schema():
-    return [{"id": i, "it": it, "en": en, "params": params} for i, it, en, params, _ in COMMANDS]
+    return ([{"id": i, "it": it, "en": en, "params": params, "hidden": False} for i, it, en, params, _ in COMMANDS]
+            + [{"id": i, "it": i, "en": i, "params": params, "hidden": True} for i, params, _ in EDITS])
 
 
-def values(params, given) -> dict:
+def every():
+    """id -> (parameters, function, whether its required ones must be given)."""
+    return {**{c[0]: (c[3], c[4], False) for c in COMMANDS}, **{e[0]: (e[1], e[2], True) for e in EDITS}}
+
+
+def values(params, given, required=False) -> dict:
     """``given`` checked against ``params``, with the defaults; ValueError for anything else."""
     if not isinstance(given, dict) or set(given) - {p["name"] for p in params}:
         raise ValueError("unknown parameter")
     out = {}
     for p in params:
         value = given.get(p["name"], p["default"])
-        if p["kind"] == "choice":
+        if required and value is None and p["name"] in REQUIRED and not (p["name"] in ("x", "y") and len(params) == 5):
+            raise ValueError(f"{p['name']}: missing")
+        if p["kind"] == "text":
+            if not isinstance(value, str) or not value.strip() or len(value) > p["max"] or (
+                    not p["lines"] and not value.isprintable()):
+                raise ValueError(f"{p['name']}: a text of at most {p['max']} characters")
+        elif p["kind"] == "flag":
+            if not isinstance(value, bool):
+                raise ValueError(f"{p['name']}: true or false")
+        elif p["kind"] == "choice":
             if not isinstance(value, str) or value not in p["choices"]:
                 raise ValueError(f"{p['name']}: not one of {p['choices']}")
         elif value is not None:
@@ -86,20 +198,53 @@ def values(params, given) -> dict:
     return out
 
 
-def status(path: Path) -> dict:
-    empty = {"photos": 0, "aligned": 0, "products": [], "files": {}}
+def status(path: Path, doc=None) -> dict:
+    empty = {"photos": 0, "aligned": 0, "products": [], "files": {}, "cameras": [], "markers": [], "scalebars": []}
     if not path.exists():
         return empty
     import pyarchinit_photogrammetry as ppg
 
-    chunk = ppg.Document.open(path).chunk
+    chunk = (doc or ppg.Document.open(path)).chunk
     if chunk is None:
         return empty
-    files = {n: p for n in sorted(chunk.products) if (p := chunk.product_path(n)) is not None and p.is_file()}
-    return {"photos": len(chunk.cameras), "aligned": len(chunk.aligned_cameras), "products": list(files),
+    root = path.parent.resolve()
+    files = {n: p.resolve() for n in sorted(chunk.products) if (p := chunk.product_path(n)) is not None and p.is_file()}
+    aligned = {c.key for c in chunk.aligned_cameras}
+    errors = {}
+    if chunk.markers:
+        for row in chunk.reference_errors():
+            value = row["error"]
+            errors[row["label"]] = None if value is None else round(float(value), 4)
+    label = {m.key: m.label for m in chunk.markers}
+    return {"photos": len(chunk.cameras), "aligned": len(aligned), "products": list(files),
             # relative to the project's folder: what may be downloaded
-            "files": {n: p.resolve().relative_to(path.parent.resolve()).as_posix() for n, p in files.items()
-                      if p.resolve().is_relative_to(path.parent.resolve())}}
+            "files": {n: p.relative_to(root).as_posix() for n, p in files.items() if p.is_relative_to(root)},
+            "cameras": [{"key": c.key, "label": c.label, "file": Path(c.path).name, "aligned": c.key in aligned}
+                        for c in chunk.cameras],
+            "markers": [{"key": m.key, "label": m.label, "check": m.checkpoint, "reference": m.reference.location,
+                         "error": errors.get(m.label),
+                         "projections": {str(k): [p.x, p.y] for k, p in m.projections.items() if p.measured}}
+                        for m in chunk.markers],
+            "scalebars": [{"a": label.get(s.marker_a), "b": label.get(s.marker_b), "distance": s.distance}
+                          for s in chunk.scalebars]}
+
+
+def thumbnails(chunk, folder: Path) -> None:
+    base = folder.parent  # the project's: photo paths are relative to it
+    """A small picture per photo (``<key>.jpg``), for the strip; made once."""
+    from PIL import Image
+
+    folder.mkdir(exist_ok=True)
+    for camera in chunk.cameras:
+        target = folder / f"{camera.key}.jpg"
+        if target.exists():
+            continue
+        try:
+            with Image.open(camera.image_path(base)) as image:
+                image.thumbnail((320, 320))
+                image.convert("RGB").save(target, quality=80)
+        except OSError as error:
+            print(f"no thumbnail of {camera.label}: {error}", file=sys.stderr)
 
 
 def site(doc, folder: Path, title: str | None = None) -> None:
@@ -140,9 +285,9 @@ def main(argv) -> int:
     try:
         command = values_of = None
         if action == "run":
-            command = next(c for c in COMMANDS if c[0] == argv[2])
-            values_of = values(command[3], json.loads(sys.stdin.readline() or "{}"))
-    except (ValueError, StopIteration) as error:
+            command = every()[argv[2]]
+            values_of = values(command[0], json.loads(sys.stdin.readline() or "{}"), command[2])
+    except (ValueError, KeyError) as error:
         say({"type": "error", "message": str(error) or "unknown command"})
         return 2
 
@@ -173,15 +318,16 @@ def main(argv) -> int:
                 doc.save(path)
             chunk.add_photos([argv[2]], progress=progress)
             doc.save(path)
+            thumbnails(chunk, path.parent / "thumbs")
             say({"type": "done", "result": {"photos": len(chunk.cameras)}})
             return 0
-        command[4](chunk, values_of, progress)
+        command[1](chunk, values_of, progress)
         progress.check()
         doc.save(path)
         if "--site" in argv:
             title = argv[argv.index("--title") + 1] if "--title" in argv else None
             site(doc, Path(argv[argv.index("--site") + 1]), title)
-        say({"type": "done", "result": status(path)})
+        say({"type": "done", "result": status(path, doc)})
         return 0
     except Cancelled:
         say({"type": "cancelled"})

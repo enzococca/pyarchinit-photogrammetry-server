@@ -19,9 +19,8 @@ def run(*args, stdin="{}\n"):
 def test_commands_describe_their_parameters():
     code, (commands,) = run("commands")
     assert code == 0
-    ids = [c["id"] for c in commands]
-    assert ids == ["align", "dense", "mesh", "texture", "dem", "ortho"]
-    quality = commands[0]["params"][0]
+    assert [c["id"] for c in commands if not c["hidden"]] == ["detect", "align", "optimize", "georef", "dense", "mesh", "texture", "dem", "ortho"]
+    quality = next(c for c in commands if c["id"] == "align")["params"][0]
     assert quality["name"] == "quality" and quality["default"] == "high" and "medium" in quality["choices"]
     assert all(c["it"] and c["en"] for c in commands)
 
@@ -64,3 +63,68 @@ def test_a_step_is_cancelled_and_the_project_stays_readable(project):
     code, lines = run("run", project / "p.ppg", "align", stdin="{}\ncancel\n")
     assert code == 3 and lines[-1]["type"] == "cancelled"
     assert run("status", project / "p.ppg")[1][0]["photos"] == 20
+
+
+def step(ppg, command, **params):
+    code, lines = run("run", ppg, command, stdin=json.dumps(params) + "\n")
+    assert code == 0 and lines[-1]["type"] == "done", (command, lines[-3:])
+    return lines[-1]["result"]
+
+
+def test_status_lists_photos_with_their_thumbnails(project):
+    _, (status,) = run("status", project / "p.ppg")
+    assert len(status["cameras"]) == 20
+    first = status["cameras"][0]
+    assert first["aligned"] and first["file"].endswith(".jpg")
+    assert (project / "thumbs" / f"{first['key']}.jpg").stat().st_size > 1000
+
+
+def test_markers_placed_by_hand_coordinates_scale_and_georeference(project, tmp_path):
+    import shutil
+
+    shutil.copytree(project, tmp_path / "w")
+    ppg = tmp_path / "w" / "p.ppg"
+    keys = [c["key"] for c in run("status", ppg)[1][0]["cameras"]]
+    for label in ("A", "B"):
+        status = step(ppg, "marker_add", label=label, camera=keys[0], x=100.0, y=120.0)
+    a, b = status["markers"]
+    assert a["label"] == "A" and a["projections"][str(keys[0])] == [100.0, 120.0]
+    status = step(ppg, "marker_place", marker=a["key"], camera=keys[1], x=90.5, y=118.0)
+    assert set(status["markers"][0]["projections"]) == {str(keys[0]), str(keys[1])}
+    status = step(ppg, "marker_unplace", marker=a["key"], camera=keys[1])
+    assert set(status["markers"][0]["projections"]) == {str(keys[0])}
+    status = step(ppg, "marker_reference", marker=a["key"], x=1.0, y=2.0, z=3.0, check=True)
+    assert status["markers"][0]["reference"] == [1.0, 2.0, 3.0] and status["markers"][0]["check"]
+    status = step(ppg, "scalebar", a=a["key"], b=b["key"], distance=1.5)
+    assert status["scalebars"] == [{"a": "A", "b": "B", "distance": 1.5}]
+    status = step(ppg, "marker_remove", marker=b["key"])
+    assert [m["label"] for m in status["markers"]] == ["A"] and status["scalebars"] == []
+    status = step(ppg, "import_reference", text="name,x,y,z\nP1,10,20,1\nP2,11,20,1\n")
+    assert {"P1", "P2"} <= {m["label"] for m in status["markers"]}
+
+
+def test_targets_found_and_coordinates_give_the_scale(project, tmp_path):
+    import shutil
+
+    shutil.copytree(project, tmp_path / "w")
+    ppg = tmp_path / "w" / "p.ppg"
+    status = step(ppg, "detect", type="aruco_4x4_50")
+    assert len(status["markers"]) >= 6
+    gcp = (project / "data" / "gcp.csv").read_text()
+    status = step(ppg, "import_reference", text=gcp)
+    code, lines = run("run", ppg, "georef", stdin="{}\n")
+    assert code == 0, lines[-3:]
+    status = run("status", ppg)[1][0]
+    errors = [m["error"] for m in status["markers"] if m["error"] is not None]
+    assert errors and max(errors) < 0.005  # metres, on the synthetic trench
+
+
+def test_edits_are_checked(project):
+    ppg = project / "p.ppg"
+    for command, params in (("marker_add", {"label": "a\nb", "camera": 0, "x": 1, "y": 1}),
+                            ("marker_add", {"label": "A", "camera": 99999, "x": 1, "y": 1}),
+                            ("marker_place", {"marker": 99, "camera": 0, "x": 1, "y": 1}),
+                            ("import_reference", {"text": "x" * 2_000_000}),
+                            ("detect", {"type": "everything"})):
+        code, lines = run("run", ppg, command, stdin=json.dumps(params) + "\n")
+        assert code == 2 and lines[-1]["type"] == "error", (command, lines[-2:])
