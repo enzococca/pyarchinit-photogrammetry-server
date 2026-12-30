@@ -20,6 +20,9 @@ import threading
 import traceback
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).parent))
+import ppg_web_archaeo as archaeo  # noqa: E402
+
 
 def choice(name, it, en, choices, default=None):
     return {"name": name, "it": it, "en": en, "kind": "choice", "choices": choices,
@@ -159,17 +162,69 @@ EDITS = [
     ("scalebar", [whole("a"), whole("b"), number("distance", "distance", "distance", 1e-4, 1e6)], _scalebar),
     ("import_reference", [text("text", 1_000_000, lines=True)], _import_reference),
 ]
-REQUIRED = {"label", "camera", "x", "y", "marker", "a", "b", "distance", "text"}
+REQUIRED = {"label", "camera", "x", "y", "marker", "a", "b", "distance", "text", "chunk", "points", "site", "area",
+            "us", "other", "name"}
+
+
+def points(name):
+    return {"name": name, "it": name, "en": name, "kind": "points", "default": None}
+
+
+def _chunk_add(chunk, v, progress):
+    chunk.document.chunk = chunk.document.add_chunk(v["label"])
+
+
+def _chunk_key(chunk, key):
+    found = next((c for c in chunk.document.chunks if c.key == key), None)
+    if found is None:
+        raise ValueError("no such chunk")
+    return found
+
+
+def _chunk_select(chunk, v, progress):
+    chunk.document.chunk = _chunk_key(chunk, v["chunk"])
+
+
+def _chunk_remove(chunk, v, progress):
+    doc, gone = chunk.document, _chunk_key(chunk, v["chunk"])
+    if len(doc.chunks) == 1:
+        raise ValueError("a project keeps at least one chunk")
+    doc.remove_chunk(gone)
+    doc.chunk = doc.chunks[0]
+
+
+US = [text("area", 20), text("us", 20), choice("tipo", "Tipo", "Type", ["US", "USM"])]
+RELATIONS = ["Copre", "Coperto da", "Taglia", "Tagliato da", "Riempie", "Riempito da", "Si appoggia a",
+             "Gli si appoggia", "Uguale a", "Si lega a"]
+
+# the steps that need the project's folder: they are given it
+ARCHAEO = [
+    ("chunk_add", [text("label", 60)], _chunk_add, False),
+    ("chunk_select", [whole("chunk")], _chunk_select, False),
+    ("chunk_remove", [whole("chunk")], _chunk_remove, False),
+    ("section", [points("points")], archaeo.section, True),
+    ("report", [choice("language", "Lingua", "Language", ["it", "en"])],
+     lambda c, root, v, p: archaeo.report(c, root, v["language"], p), "progress"),
+    ("pa_create", [text("site", 80)], archaeo.create, True),
+    ("pa_us", [*US, *[text(n, 4000, lines=True, default=None) for n in (
+        "d_stratigrafica", "d_interpretativa", "descrizione", "interpretazione", "periodo_iniziale", "fase_iniziale")]],
+     archaeo.us, True),
+    ("pa_relation", [text("area", 20), text("us", 20), choice("relation", "Rapporto", "Relation", RELATIONS),
+                     text("other", 20)], archaeo.relation, True),
+    ("pa_draw", [*US, points("points")], archaeo.draw, True),
+    ("pa_publish", [choice("what", "Cosa", "What", ["orthomosaic", "dem", "model"]), text("name", 80)], archaeo.publish, True),
+]
 
 
 def schema():
     return ([{"id": i, "it": it, "en": en, "params": params, "hidden": False} for i, it, en, params, _ in COMMANDS]
-            + [{"id": i, "it": i, "en": i, "params": params, "hidden": True} for i, params, _ in EDITS])
+            + [{"id": i, "it": i, "en": i, "params": params, "hidden": True} for i, params, *_ in EDITS + ARCHAEO])
 
 
 def every():
     """id -> (parameters, function, whether its required ones must be given)."""
-    return {**{c[0]: (c[3], c[4], False) for c in COMMANDS}, **{e[0]: (e[1], e[2], True) for e in EDITS}}
+    return {**{c[0]: (c[3], c[4], False, False) for c in COMMANDS}, **{e[0]: (e[1], e[2], True, False) for e in EDITS},
+            **{a[0]: (a[1], a[2], True, a[3]) for a in ARCHAEO}}
 
 
 def values(params, given, required=False) -> dict:
@@ -181,7 +236,16 @@ def values(params, given, required=False) -> dict:
         value = given.get(p["name"], p["default"])
         if required and value is None and p["name"] in REQUIRED and not (p["name"] in ("x", "y") and len(params) == 5):
             raise ValueError(f"{p['name']}: missing")
-        if p["kind"] == "text":
+        if p["kind"] == "points":
+            if not (isinstance(value, list) and 2 <= len(value) <= 2000 and all(
+                    isinstance(q, list) and len(q) == 2 and all(
+                        isinstance(n, (int, float)) and not isinstance(n, bool) and abs(n) <= 1e8 for n in q)
+                    for q in value)):
+                raise ValueError(f"{p['name']}: from 2 to 2000 points")
+        elif p["kind"] == "text":
+            if value is None and p["name"] not in REQUIRED:
+                out[p["name"]] = None
+                continue
             if not isinstance(value, str) or not value.strip() or len(value) > p["max"] or (
                     not p["lines"] and not value.isprintable()):
                 raise ValueError(f"{p['name']}: a text of at most {p['max']} characters")
@@ -199,12 +263,14 @@ def values(params, given, required=False) -> dict:
 
 
 def status(path: Path, doc=None) -> dict:
-    empty = {"photos": 0, "aligned": 0, "products": [], "files": {}, "cameras": [], "markers": [], "scalebars": []}
+    empty = {"photos": 0, "aligned": 0, "products": [], "files": {}, "cameras": [], "markers": [], "scalebars": [],
+             "chunks": [], "documents": [], "plan": None, "pyarchinit": None}
     if not path.exists():
         return empty
     import pyarchinit_photogrammetry as ppg
 
-    chunk = (doc or ppg.Document.open(path)).chunk
+    doc = doc or ppg.Document.open(path)
+    chunk = doc.chunk
     if chunk is None:
         return empty
     root = path.parent.resolve()
@@ -216,10 +282,14 @@ def status(path: Path, doc=None) -> dict:
             value = row["error"]
             errors[row["label"]] = None if value is None else round(float(value), 4)
     label = {m.key: m.label for m in chunk.markers}
+    about = path.parent / "plan.json"
     return {"photos": len(chunk.cameras), "aligned": len(aligned), "products": list(files),
+            "chunks": [{"key": c.key, "label": c.label, "active": c.key == chunk.key} for c in doc.chunks],
+            "documents": archaeo.documents(path.parent), "pyarchinit": archaeo.summary(chunk, path.parent),
+            "plan": json.loads(about.read_text()) if about.is_file() else None,
             # relative to the project's folder: what may be downloaded
             "files": {n: p.relative_to(root).as_posix() for n, p in files.items() if p.is_relative_to(root)},
-            "cameras": [{"key": c.key, "label": c.label, "file": Path(c.path).name, "aligned": c.key in aligned}
+            "cameras": [{"key": c.key, "label": c.label, "file": Path(c.path).name, "thumb": f"{chunk.key}_{c.key}.jpg", "aligned": c.key in aligned}
                         for c in chunk.cameras],
             "markers": [{"key": m.key, "label": m.label, "check": m.checkpoint, "reference": m.reference.location,
                          "error": errors.get(m.label),
@@ -234,7 +304,7 @@ def add(chunk, folder: Path, progress) -> None:
     stop the others now and every time after, and named in the log."""
     from PIL import Image
 
-    known = {Path(c.path).name for c in chunk.cameras}
+    known = {Path(c.path).name for other in chunk.document.chunks for c in other.cameras}
     fine = []
     files = sorted(f for f in folder.iterdir() if f.is_file() and not f.name.startswith(".") and f.name not in known)
     for k, photo in enumerate(files):
@@ -259,7 +329,7 @@ def thumbnails(chunk, folder: Path) -> None:
 
     folder.mkdir(exist_ok=True)
     for camera in chunk.cameras:
-        target = folder / f"{camera.key}.jpg"
+        target = folder / f"{chunk.key}_{camera.key}.jpg"
         if target.exists():
             continue
         try:
@@ -281,7 +351,7 @@ def site(doc, folder: Path, title: str | None = None) -> None:
     from pyarchinit_photogrammetry.io.site import DEFAULT_PRODUCTS
 
     # until there is a model to look at, the cloud itself
-    doc.export_site(new, title=title, products=DEFAULT_PRODUCTS if doc.chunk.product_path("model") else (*DEFAULT_PRODUCTS, "cloud"))
+    doc.export_site(new, title=title, chunks=[doc.chunk], products=DEFAULT_PRODUCTS if doc.chunk.product_path("model") else (*DEFAULT_PRODUCTS, "cloud"))
     page = new / "index.html"
     # shown inside the application, which has its own tabs and title
     page.write_text(page.read_text(encoding="utf-8").replace("</head>", "<style>body>header{display:none!important}</style></head>"),
@@ -348,11 +418,18 @@ def main(argv) -> int:
             thumbnails(chunk, path.parent / "thumbs")
             say({"type": "done", "result": {"photos": len(chunk.cameras)}})
             return 0
-        command[1](chunk, values_of, progress)
+        if command[3] == "progress":
+            command[1](chunk, path.parent, values_of, progress)
+        elif command[3]:
+            command[1](chunk, path.parent, values_of)
+        else:
+            command[1](chunk, values_of, progress)
         progress.check()
         doc.save(path)
-        thumbnails(chunk, path.parent / "thumbs")  # for projects whose photos came without
-        if "--site" in argv and argv[2] not in {e[0] for e in EDITS}:
+        thumbnails(doc.chunk, path.parent / "thumbs")  # for projects whose photos came without
+        if argv[2] in ("dem", "ortho", "chunk_select", "chunk_remove", "chunk_add", "georef"):
+            archaeo.plan(doc.chunk, path.parent)
+        if "--site" in argv and (argv[2] in {c[0] for c in COMMANDS} or argv[2] in ("chunk_select", "chunk_remove")):
             title = argv[argv.index("--title") + 1] if "--title" in argv else None
             site(doc, Path(argv[argv.index("--site") + 1]), title)
         say({"type": "done", "result": status(path, doc)})

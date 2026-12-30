@@ -76,7 +76,7 @@ def test_status_lists_photos_with_their_thumbnails(project):
     assert len(status["cameras"]) == 20
     first = status["cameras"][0]
     assert first["aligned"] and first["file"].endswith(".jpg")
-    assert (project / "thumbs" / f"{first['key']}.jpg").stat().st_size > 1000
+    assert (project / "thumbs" / first["thumb"]).stat().st_size > 1000
 
 
 def test_markers_placed_by_hand_coordinates_scale_and_georeference(project, tmp_path):
@@ -155,3 +155,51 @@ def test_views_leave_the_folders_of_other_projects_alone(project, tmp_path):
     code, _ = run("run", tmp_path / "w" / "p.ppg", "georef", "--site", tmp_path / "tell", stdin="{}\n")
     run("run", tmp_path / "w" / "p.ppg", "dem", "--site", tmp_path / "tell", stdin="{}\n")
     assert (tmp_path / "tell.old" / "keep").exists() and (tmp_path / "tell.new" / "keep").exists()
+
+
+def test_chunks_sections_report_and_the_plan(project, tmp_path):
+    import shutil
+
+    shutil.copytree(project, tmp_path / "w")
+    ppg = tmp_path / "w" / "p.ppg"
+    status = step(ppg, "chunk_add", label="Saggio B")
+    assert [c["label"] for c in status["chunks"]] == ["Chunk 1", "Saggio B"] and status["photos"] == 0
+    assert status["chunks"][1]["active"]
+    status = step(ppg, "chunk_select", chunk=status["chunks"][0]["key"])
+    assert status["photos"] == 20 and status["plan"]["width"] > 100
+    a, b, c, d, e, f = status["plan"]["transform"]
+    cx, cy = c + a * status["plan"]["width"] / 2, f + e * status["plan"]["height"] / 2
+    status = step(ppg, "section", points=[[cx - 0.5, cy], [cx + 0.5, cy]])
+    assert {"section_1.svg", "section_1.dxf"} <= set(status["documents"])
+    assert "polyline" in (tmp_path / "w" / "documents" / "section_1.svg").read_text()
+    status = step(ppg, "report", language="it")
+    assert "report_1.html" in status["documents"]
+    status = step(ppg, "chunk_remove", chunk=status["chunks"][1]["key"])
+    assert len(status["chunks"]) == 1
+
+
+def test_us_forms_relations_and_polygons_in_pyarchinit(project, tmp_path):
+    import shutil
+
+    shutil.copytree(project, tmp_path / "w")
+    ppg = tmp_path / "w" / "p.ppg"
+    plan = step(ppg, "chunk_select", chunk=run("status", ppg)[1][0]["chunks"][0]["key"])["plan"]
+    a, b, c, d, e, f = plan["transform"]
+    x, y = c + a * plan["width"] / 2, f + e * plan["height"] / 2
+    assert run("status", ppg)[1][0]["pyarchinit"] is None
+    status = step(ppg, "pa_create", site="Saggio di prova")
+    assert status["pyarchinit"]["site"] == "Saggio di prova" and status["pyarchinit"]["units"] == []
+    step(ppg, "pa_us", area="1", us="1", tipo="US", d_stratigrafica="Strato di crollo")
+    step(ppg, "pa_us", area="1", us="2", tipo="US")
+    step(ppg, "pa_relation", area="1", us="1", relation="Copre", other="2")
+    square = [[x - 0.3, y - 0.3], [x + 0.3, y - 0.3], [x + 0.3, y + 0.3], [x - 0.3, y + 0.3]]
+    pa = step(ppg, "pa_draw", area="1", us="1", tipo="US", points=square)["pyarchinit"]
+    assert [u["us"] for u in pa["units"]] == ["1", "2"] and "Copre" in pa["units"][0]["rapporti"]
+    assert pa["units"][0]["d_stratigrafica"] == "Strato di crollo"
+    (polygon,) = pa["polygons"]
+    assert abs(min(p[0] for p in polygon["points"]) - (x - 0.3)) < 0.001
+    pa = step(ppg, "pa_publish", what="orthomosaic", name="Fotopiano 1")["pyarchinit"]
+    assert "error" not in pa
+    code, lines = run("run", ppg, "pa_draw", stdin=json.dumps(
+        {"area": "1", "us": "3", "tipo": "US", "points": [[0, 0], [1, 1], [1, 0], [0, 1]]}) + "\n")
+    assert code == 2 and "polygon" in lines[-1]["message"]

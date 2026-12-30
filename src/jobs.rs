@@ -12,6 +12,7 @@ use tokio::process::Command;
 use tokio::sync::{watch, Semaphore};
 
 const SOURCE: &str = include_str!("../engine/ppg_web_engine.py");
+const ARCHAEO: &str = include_str!("../engine/ppg_web_archaeo.py");
 const LOG: usize = 50;
 /// Given to a cancelled step to stop by itself before its process is killed.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -64,6 +65,7 @@ impl Jobs {
                 std::fs::create_dir_all(data)?;
                 let path = data.join("engine.py");
                 std::fs::write(&path, SOURCE)?;
+                std::fs::write(data.join("ppg_web_archaeo.py"), ARCHAEO)?;
                 path
             }
         };
