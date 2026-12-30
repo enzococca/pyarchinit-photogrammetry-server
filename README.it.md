@@ -36,11 +36,22 @@ Con un altro proxy conserva l'intestazione `Host` e consenti richieste grandi.
 
 Il server calcola con [pyarchinit-photogrammetry](https://github.com/enzococca/pyarchinit-photogrammetry)
 installato sulla stessa macchina: indica il suo Python con `serve --python /percorso/python`. In un progetto il
-redattore aggiunge le foto, rileva i target o posiziona i marker sulle foto, dà le coordinate (a mano o da CSV) e le
-barre di scala, georeferenzia, lancia allineamento, nuvola densa, modello, texture, DEM e ortofoto con avanzamento e
-annullamento, guarda le viste (pianta e 3D, con distanze e aree) e scarica i risultati. Si esegue un calcolo alla
-volta. Non ci sono ancora: più chunk, stratigrafia (disegno delle US), PyArchInit, sezioni, report, plugin,
-assistente.
+redattore aggiunge le foto, rileva i target o posiziona i marker, dà coordinate e barre di scala, georeferenzia,
+lancia allineamento, nuvola densa, modello, texture, DEM e ortofoto con avanzamento e annullamento, tiene più chunk,
+guarda le viste, disegna US e sezioni sulla pianta, compila le schede in un database PyArchInit (nuovo o caricato),
+vede il matrix di Harris, vi pubblica ortofoto, DEM e modello, scrive il report e scarica i risultati. Si esegue un
+calcolo alla volta.
+
+Due cose sono spente finché non le accendi:
+
+* `serve --plugin-commands`: gli amministratori eseguono i comandi dei plugin (`ppg plugin ...`). Gli argomenti
+  nominano file del server: dallo solo a chi potrebbe comunque usare quella macchina.
+* `serve --assistant claude|openai|local`: i redattori interrogano l'assistente sul progetto; legge soltanto. La
+  chiave viene dall'ambiente del server (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`); domande e dati letti vanno a quel
+  servizio.
+
+Non ci sono ancora: le finestre e i pannelli dei plugin, le azioni dell'assistente, Jarvis (voce) e gli strumenti
+meno comuni del desktop (nodi, turntable, ceramica, disegni sui prospetti, TIN, stampe).
 
 L'interfaccia è in `ui/` (Rust, Leptos). I file compilati sono in `ui/dist`; per ricompilarli:
 `rustup target add wasm32-unknown-unknown`, `cargo install trunk --version 0.21.14`, `cd ui && trunk build --release`.

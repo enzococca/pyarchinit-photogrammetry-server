@@ -9,7 +9,13 @@ def say(message):
     print(json.dumps(message), flush=True)
 
 
-if sys.argv[1] == "commands":
+if sys.argv[1] == "plugins":
+    say([{"name": "demo", "help": "a plugin"}])
+elif sys.argv[1] in ("plugin", "ask"):
+    sys.stdin.readline()
+    say({"type": "progress", "fraction": 0, "message": "answer"})
+    say({"type": "done", "result": {}})
+elif sys.argv[1] == "commands":
     say([{"id": "align", "it": "Allinea", "en": "Align", "params": []},
          {"id": "slow", "it": "Lento", "en": "Slow", "params": []}])
 elif sys.argv[1] == "status":

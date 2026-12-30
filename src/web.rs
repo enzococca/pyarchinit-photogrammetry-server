@@ -35,6 +35,10 @@ pub struct Config {
     pub python: String,
     /// An engine script instead of the one the server carries.
     pub engine: Option<PathBuf>,
+    /// Administrators may run the plugins' commands (their arguments name files of this machine).
+    pub plugin_commands: bool,
+    /// The assistant's provider (``claude``, ``openai``, ``local``); None: no assistant.
+    pub assistant: Option<String>,
 }
 
 pub(crate) struct App {

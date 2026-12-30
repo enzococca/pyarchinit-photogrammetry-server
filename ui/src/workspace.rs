@@ -82,6 +82,11 @@ pub fn Workspace(slug: String) -> impl IntoView {
     // left side: 0 workspace, 1 reference, 2 units
     let side = RwSignal::new(0u8);
     let matrix = RwSignal::new(false);
+    // what this server and this user have beyond the steps
+    let extras = RwSignal::new((false, false));
+    let plugins = RwSignal::new(None::<Vec<(String, String)>>);
+    let asking = RwSignal::new(false);
+    let typed = RwSignal::new((String::new(), String::new()));
     let show_log = RwSignal::new(false);
     let upload = NodeRef::<html::Input>::new();
     let base = StoredValue::new(format!("/app/api/p/{slug}"));
@@ -108,6 +113,11 @@ pub fn Workspace(slug: String) -> impl IntoView {
     spawn_local(async move {
         if let Ok(found) = fetch("/app/api/commands").await {
             commands.set(found);
+        }
+    });
+    spawn_local(async move {
+        if let Ok(me) = fetch::<Value>("/app/api/me").await {
+            extras.set((me["plugins"] == true, me["assistant"] == true));
         }
     });
     let alive = StoredValue::new(true);
@@ -213,6 +223,8 @@ pub fn Workspace(slug: String) -> impl IntoView {
         _ if id.starts_with("marker") || id.starts_with("pa_") || id.starts_with("chunk") || id == "scalebar" || id == "import_reference" => t("Salvo", "Saving").to_string(),
         "section" => t("Sezione", "Section").to_string(),
         "report" => "Report".to_string(),
+        "plugin" => "Plugin".to_string(),
+        "ask" => t("Assistente", "Assistant").to_string(),
         _ => commands.get().iter().find(|c| c.id == id).map(|c| if italian() { c.it.clone() } else { c.en.clone() }).unwrap_or_else(|| id.to_string()),
     };
 
@@ -481,6 +493,76 @@ pub fn Workspace(slug: String) -> impl IntoView {
 
     let centre = Memo::new(move |_| (tab.get(), camera.get(), plan.get()));
 
+    let outside = move |route: &'static str, body: Value| {
+        spawn_local(async move {
+            match Request::post(&format!("{}/{route}", base.get_value())).json(&body) {
+                Ok(request) => {
+                    show_log.set(true);
+                    started(route.to_string(), request.send().await);
+                }
+                Err(e) => note.set(e.to_string()),
+            }
+        });
+    };
+    let open_plugins = move |_| {
+        asking.set(false);
+        plugins.set(Some(Vec::new()));
+        spawn_local(async move {
+            match fetch::<Vec<Value>>("/app/api/plugins").await {
+                Ok(all) => plugins.set(Some(all.iter().map(|p| (p["name"].as_str().unwrap_or_default().to_string(), p["help"].as_str().unwrap_or_default().to_string())).collect())),
+                Err(e) => note.set(e),
+            }
+        });
+    };
+    let answer_or_command = move || {
+        if asking.get() {
+            return Some(view! {
+                <div class="shade">
+                    <div class="dialog big" role="dialog" aria-modal="true" aria-label=t("Assistente", "Assistant")>
+                        <h2>{t("Assistente", "Assistant")}</h2>
+                        <p class="dim">{t("Legge il progetto e risponde; non modifica nulla. La domanda e i dati letti vanno al servizio scelto da chi gestisce il server.",
+                            "It reads the project and answers; it changes nothing. The question and what it reads go to the service chosen by whoever runs the server.")}</p>
+                        <pre class="answer">{move || if job.with(|j| j.command == "ask") { job.with(|j| j.log.join("\n")) } else { String::new() }}</pre>
+                        <textarea rows="3" aria-label=t("Domanda", "Question") placeholder=t("Fai una domanda sul rilievo", "Ask about the survey")
+                            on:input=move |e| typed.update_untracked(|v| v.0 = event_target_value(&e))></textarea>
+                        <div class="end">
+                            <button class="plain" on:click=move |_| asking.set(false)>{t("Chiudi", "Close")}</button>
+                            <button class="primary" disabled=move || running.get() on:click=move |_| {
+                                let question = typed.get_untracked().0;
+                                if !question.trim().is_empty() {
+                                    outside("ask", json!({"question": question, "language": if italian() { "it" } else { "en" }}));
+                                }
+                            }>{t("Chiedi", "Ask")}</button>
+                        </div>
+                    </div>
+                </div>
+            }.into_any());
+        }
+        let all = plugins.get()?;
+        let chosen = StoredValue::new(all.first().map(|p| p.0.clone()).unwrap_or_default());
+        Some(view! {
+            <div class="shade">
+                <div class="dialog big" role="dialog" aria-modal="true" aria-label="Plugin">
+                    <h2>"Plugin"</h2>
+                    <p class="dim">{t("I comandi dei plugin installati sul server, eseguiti nella cartella del progetto (project.ppg). Scrivi --help negli argomenti per la guida.",
+                        "The commands of the plugins installed on the server, run in the project's folder (project.ppg). Type --help in the arguments for the guide.")}</p>
+                    <label>{t("Comando", "Command")}<select on:change=move |e| chosen.set_value(event_target_value(&e))>
+                        {all.iter().map(|(name, help)| view! { <option value=name.clone() title=help.clone()>{name.clone()}</option> }).collect_view()}
+                    </select></label>
+                    <label>{t("Argomenti", "Arguments")}<input type="text" placeholder="list project.ppg" on:input=move |e| typed.update_untracked(|v| v.1 = event_target_value(&e))/></label>
+                    <div class="end">
+                        <button class="plain" on:click=move |_| plugins.set(None)>{t("Chiudi", "Close")}</button>
+                        <button class="primary" on:click=move |_| {
+                            let args: Vec<String> = typed.get_untracked().1.split_whitespace().map(String::from).collect();
+                            outside("plugin", json!({"name": chosen.get_value(), "args": args}));
+                            plugins.set(None);
+                        }>{t("Avvia", "Start")}</button>
+                    </div>
+                </div>
+            </div>
+        }.into_any())
+    };
+
     let dialog_view = move || {
         dialog.get().map(|command| {
             let values = StoredValue::new(HashMap::<String, String>::new());
@@ -576,6 +658,13 @@ pub fn Workspace(slug: String) -> impl IntoView {
                 <hr/>
                 <button id="report" title="Report" disabled=move || locked.get() on:click=move |_| command.run(("report", json!({"language": if italian() { "it" } else { "en" }})))>
                     <Icon name="import" colour="indigo"/><span class="word">"Report"</span></button>
+                <Show when=move || extras.get().0>
+                    <button id="plugins" title="Plugin" disabled=move || running.get() on:click=open_plugins><Icon name="chunk" colour="violet"/><span class="word">"Plugin"</span></button>
+                </Show>
+                <Show when=move || extras.get().1 && editor.get()>
+                    <button id="assistant" title=t("Assistente", "Assistant") on:click=move |_| { plugins.set(None); asking.set(true); }>
+                        <Icon name="account" colour="violet"/><span class="word">{t("Assistente", "Assistant")}</span></button>
+                </Show>
             </div>
             <aside class="left">
                 <div class="tabs">
@@ -633,6 +722,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
             <footer class="status" aria-live="polite">{status_line}</footer>
             {dialog_view}
             <Matrix database=database open=matrix/>
+            {answer_or_command}
         </div>
     }
 }

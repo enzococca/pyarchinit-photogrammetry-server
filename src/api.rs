@@ -39,6 +39,9 @@ pub(crate) fn routes() -> Router<Arc<App>> {
         .route("/app/api/p/{slug}/thumb/{name}", get(thumb))
         .route("/app/api/p/{slug}/plan.png", get(plan))
         .route("/app/api/p/{slug}/document/{name}", get(document))
+        .route("/app/api/plugins", get(plugins))
+        .route("/app/api/p/{slug}/plugin", post(plugin))
+        .route("/app/api/p/{slug}/ask", post(ask))
         .route("/app/api/p/{slug}/database", get(database).put(put_database).layer(DefaultBodyLimit::max(MAX_DATABASE)))
         .route("/app/view/{slug}/", get(crate::web::view_file))
         .route("/app/view/{slug}/{*path}", get(crate::web::view_file))
@@ -73,7 +76,12 @@ fn file(app: &App, slug: &str) -> PathBuf {
 
 async fn me(State(app): Shared, headers: HeaderMap) -> Answer<Json<Value>> {
     let user = user(&app, &headers)?;
-    Ok(Json(json!({"name": user.name, "admin": user.admin})))
+    Ok(Json(json!({
+        "name": user.name,
+        "admin": user.admin,
+        "plugins": user.admin && app.config.plugin_commands,
+        "assistant": app.config.assistant.is_some(),
+    })))
 }
 
 async fn projects(State(app): Shared, headers: HeaderMap) -> Answer<Json<Value>> {
@@ -343,4 +351,39 @@ async fn put_database(State(app): Shared, Path(slug): Path<String>, headers: Hea
     std::fs::write(&target, &body).map_err(full)?;
     app.jobs.changed(&slug);
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Off unless the server was started with it, and for administrators: to the others it does not exist.
+fn plugin_user(app: &App, headers: &HeaderMap) -> Answer<()> {
+    let user = user(app, headers)?;
+    (user.admin && app.config.plugin_commands).then_some(()).ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn plugins(State(app): Shared, headers: HeaderMap) -> Answer<Json<Value>> {
+    plugin_user(&app, &headers)?;
+    app.jobs.plugins().await.map(Json).ok_or(StatusCode::SERVICE_UNAVAILABLE)
+}
+
+async fn start_outside(app: &App, slug: &str, name: &str, mut args: Vec<std::ffi::OsString>, input: Value) -> Answer<StatusCode> {
+    std::fs::create_dir_all(app.work_dir(slug)).map_err(|_| StatusCode::INSUFFICIENT_STORAGE)?;
+    args.insert(1, file(app, slug).into());
+    let _files = app.sites.lock().await;
+    app.store.project(slug).ok_or(StatusCode::NOT_FOUND)?;
+    if app.jobs.start(slug, name, args, input.to_string()) {
+        Ok(StatusCode::ACCEPTED)
+    } else {
+        Err(StatusCode::CONFLICT)
+    }
+}
+
+async fn plugin(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap, Json(params): Json<Value>) -> Answer<StatusCode> {
+    plugin_user(&app, &headers)?;
+    member(&app, &headers, &slug)?;
+    start_outside(&app, &slug, "plugin", vec!["plugin".into()], params).await
+}
+
+async fn ask(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap, Json(params): Json<Value>) -> Answer<StatusCode> {
+    let kind = app.config.assistant.clone().ok_or(StatusCode::NOT_FOUND)?;
+    editor(&app, &headers, &slug)?;
+    start_outside(&app, &slug, "ask", vec!["ask".into(), kind.into()], params).await
 }

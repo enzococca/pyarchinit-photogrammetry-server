@@ -203,3 +203,21 @@ def test_us_forms_relations_and_polygons_in_pyarchinit(project, tmp_path):
     code, lines = run("run", ppg, "pa_draw", stdin=json.dumps(
         {"area": "1", "us": "3", "tipo": "US", "points": [[0, 0], [1, 1], [1, 0], [0, 1]]}) + "\n")
     assert code == 2 and "polygon" in lines[-1]["message"]
+
+
+def test_plugin_commands_are_listed_and_run_in_the_project_folder(project):
+    code, (found,) = run("plugins")
+    assert code == 0 and all({"name", "help"} <= set(p) for p in found)
+    if found:
+        code, lines = run("plugin", project / "p.ppg", stdin=json.dumps({"name": found[0]["name"], "args": ["--help"]}) + "\n")
+        assert lines[-1]["type"] in ("done", "error") and any(x["type"] == "progress" and x["message"] for x in lines)
+    code, lines = run("plugin", project / "p.ppg", stdin='{"name": "rm", "args": []}\n')
+    assert code == 2 and lines[-1]["type"] == "error"
+
+
+def test_a_question_to_the_assistant_answers_or_says_why_not(project):
+    code, lines = run("ask", project / "p.ppg", "local", stdin='{"question": "--help", "language": "it"}\n')
+    assert lines[-1]["type"] in ("done", "error")
+    assert code == 0 or lines[-1]["message"]
+    code, lines = run("ask", project / "p.ppg", "local", stdin='{"question": "", "language": "it"}\n')
+    assert code == 2

@@ -36,10 +36,21 @@ Behind another proxy keep the `Host` header and allow large request bodies.
 
 The server computes with [pyarchinit-photogrammetry](https://github.com/enzococca/pyarchinit-photogrammetry)
 installed on the same machine: give its Python with `serve --python /path/to/python`. In a project an editor adds
-photos, detects targets or places markers on the photos, gives coordinates (typed or from CSV) and scale bars,
-georeferences, runs alignment, dense cloud, model, texture, DEM and orthomosaic with progress and cancel, looks at
-the views (plan and 3D, with distance and area) and downloads the results. One computation runs at a time. Not there
-yet: several chunks, stratigraphy (drawing units), PyArchInit, sections, reports, plugins, the assistant.
+photos, detects targets or places markers, gives coordinates and scale bars, georeferences, runs alignment, dense
+cloud, model, texture, DEM and orthomosaic with progress and cancel, keeps several chunks, looks at the views,
+draws stratigraphic units and sections on the plan, fills their forms in a PyArchInit database (new or uploaded),
+sees the Harris matrix, publishes orthomosaic, DEM and model into it, writes the report and downloads the results.
+One computation runs at a time.
+
+Two things are off until you turn them on:
+
+* `serve --plugin-commands`: administrators run the plugins' commands (`ppg plugin ...`). Their arguments name files
+  of the server, so give it only to people who could use that machine anyway.
+* `serve --assistant claude|openai|local`: editors ask the assistant about the project; it only reads. The key comes
+  from the server's environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`); questions and what it reads go to that service.
+
+Not there yet: the plugins' own windows and panes, the assistant's actions, Jarvis (voice), and the desktop's less
+common tools (nodes editor, turntable, pottery, drawings on elevations, TIN, prints).
 
 The interface is in `ui/` (Rust, Leptos). Its built files are in `ui/dist`; to build them again:
 `rustup target add wasm32-unknown-unknown`, `cargo install trunk --version 0.21.14`, `cd ui && trunk build --release`.

@@ -19,6 +19,10 @@ struct Server {
 }
 
 fn server() -> Server {
+    server_with(false)
+}
+
+fn server_with(extras: bool) -> Server {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::memory().unwrap());
     for (name, admin) in [("root", true), ("edi", false), ("vera", false), ("out", false)] {
@@ -35,6 +39,8 @@ fn server() -> Server {
         secure_cookies: true,
         python: if cfg!(windows) { "python".into() } else { "python3".into() },
         engine: Some(engine),
+        plugin_commands: extras,
+        assistant: extras.then(|| "local".to_string()),
     };
     Server { router: app(store.clone(), config), store, dir }
 }
@@ -220,4 +226,29 @@ async fn documents_the_plan_and_the_database() {
     assert_eq!(put("edi", sqlite, ORIGIN).await.0, StatusCode::CONFLICT, "a database in use is not replaced");
     assert_eq!(s.get("edi", "/app/api/p/tell/database").await.0, StatusCode::OK);
     assert_eq!(s.get("vera", "/app/api/p/tell/database").await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn plugins_and_the_assistant_are_off_until_the_server_turns_them_on() {
+    let s = server();
+    let ask = br#"{"question": "quante foto?", "language": "it"}"#.to_vec();
+    assert_eq!(s.send("root", "GET", "/app/api/plugins", "", Vec::new(), "").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(s.post("root", "/app/api/p/tell/plugin").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(s.send("edi", "POST", "/app/api/p/tell/ask", "application/json", ask, ORIGIN).await.0, StatusCode::NOT_FOUND);
+    let me = s.get("root", "/app/api/me").await.1;
+    assert_eq!((me["plugins"].as_bool(), me["assistant"].as_bool()), (Some(false), Some(false)));
+    // the steps cannot be used to reach them either
+    assert_eq!(s.post("root", "/app/api/p/tell/run/plugin").await.0, StatusCode::NOT_FOUND);
+
+    let s = server_with(true);
+    let ask = br#"{"question": "quante foto?", "language": "it"}"#.to_vec();
+    assert_eq!(s.get("edi", "/app/api/plugins").await.0, StatusCode::NOT_FOUND, "administrators only");
+    assert_eq!(s.get("root", "/app/api/plugins").await.1[0]["name"], "demo");
+    assert_eq!(s.post("edi", "/app/api/p/tell/plugin").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(s.send("vera", "POST", "/app/api/p/tell/ask", "application/json", ask.clone(), ORIGIN).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(s.send("edi", "POST", "/app/api/p/tell/ask", "application/json", ask, ORIGIN).await.0, StatusCode::ACCEPTED);
+    assert_eq!(s.finished("tell").await["outcome"], "done");
+    let run = br#"{"name": "demo", "args": ["list"]}"#.to_vec();
+    assert_eq!(s.send("root", "POST", "/app/api/p/tell/plugin", "application/json", run, ORIGIN).await.0, StatusCode::ACCEPTED);
+    assert_eq!(s.finished("tell").await["outcome"], "done");
 }

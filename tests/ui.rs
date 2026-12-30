@@ -14,7 +14,7 @@ async fn the_application_and_its_files() {
     store.create_user("vera", "test password 1", false).unwrap();
     let id = store.verify("vera", "test password 1").unwrap().id;
     let cookie = format!("__Host-ppg_session={}", store.new_session(id).unwrap());
-    let config = Config { data: dir.path().into(), secure_cookies: true, python: "python3".into(), engine: None };
+    let config = Config { data: dir.path().into(), secure_cookies: true, python: "python3".into(), engine: None, plugin_commands: false, assistant: None };
     let router = app(store, config);
     let get = |path: &str, cookie: &str| {
         let r = Request::get(path).header(header::COOKIE, cookie).body(Body::empty()).unwrap();

@@ -13,7 +13,7 @@ use tokio::sync::{watch, Semaphore};
 
 const SOURCE: &str = include_str!("../engine/ppg_web_engine.py");
 const ARCHAEO: &str = include_str!("../engine/ppg_web_archaeo.py");
-const LOG: usize = 50;
+const LOG: usize = 500;
 /// Given to a cancelled step to stop by itself before its process is killed.
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -98,6 +98,11 @@ impl Jobs {
 
     pub async fn schema(&self) -> Option<Value> {
         self.schema.get_or_try_init(|| async { self.ask(&["commands".into()]).await.ok_or(()) }).await.ok().cloned()
+    }
+
+    pub async fn plugins(&self) -> Option<Value> {
+        let _one = self.asking.lock().await;
+        self.ask(&["plugins".into()]).await
     }
 
     pub async fn status(&self, slug: &str, project: PathBuf) -> Option<Value> {

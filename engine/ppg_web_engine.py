@@ -1,5 +1,8 @@
 """The engine process of the web server: one command on one project, then it ends.
 
+    ppg_web_engine.py plugins                       the plugins' commands (one JSON line)
+    ppg_web_engine.py plugin PROJECT                one of them, {"name", "args"} on stdin, run beside the project
+    ppg_web_engine.py ask PROJECT KIND              a question to the assistant (read only), on stdin
     ppg_web_engine.py commands                      the steps and their parameters (one JSON line)
     ppg_web_engine.py status PROJECT                what the project holds (one JSON line)
     ppg_web_engine.py add PROJECT FOLDER            the photos of FOLDER into the project
@@ -13,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -362,6 +366,74 @@ def site(doc, folder: Path, title: str | None = None) -> None:
     shutil.rmtree(old, ignore_errors=True)
 
 
+def program(*args):
+    """The program's own command line, in a process of its own."""
+    return [sys.executable, "-c", "from pyarchinit_photogrammetry.cli import app; app()", *args]
+
+
+def plugins() -> list[dict]:
+    import subprocess
+
+    out = subprocess.run(program("plugin"), capture_output=True, text=True, timeout=300).stdout
+    found = []
+    for line in out.splitlines():
+        match = re.match(r"^([a-z0-9][a-z0-9_-]*) {2,}(.*)$", line)
+        if match:
+            found.append({"name": match[1], "help": match[2]})
+    return found
+
+
+def follow(command, cwd: Path, say) -> int:
+    """Run ``command``, its lines as progress; a ``cancel`` line stops it. Its exit code, 3 when cancelled."""
+    import subprocess
+
+    child = subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                             text=True, errors="replace", env={**os.environ, "PYTHONUNBUFFERED": "1", "COLUMNS": "100"})
+    stopped = []
+
+    def listen():
+        for line in sys.stdin:
+            if line.strip() == "cancel":
+                stopped.append(True)
+                child.kill()
+
+    threading.Thread(target=listen, daemon=True).start()
+    for line in child.stdout:
+        text = line.rstrip().replace(str(cwd.resolve()), ".")
+        if text:
+            say({"type": "progress", "fraction": 0, "message": text[:2000]})
+    code = child.wait()
+    return 3 if stopped else code
+
+
+def run_outside(action, argv, say) -> int:
+    path = Path(argv[1])
+    given = json.loads(sys.stdin.readline() or "{}")
+    if action == "plugin":
+        name, args = given.get("name"), given.get("args", [])
+        if name not in {p["name"] for p in plugins()}:
+            raise ValueError("no such plugin command")
+        if not (isinstance(args, list) and len(args) <= 40 and all(isinstance(a, str) and len(a) <= 300 for a in args)):
+            raise ValueError("at most 40 arguments of 300 characters")
+        command = program("plugin", name, *args)
+    else:
+        question, language = given.get("question"), given.get("language", "it")
+        if not isinstance(question, str) or not question.strip() or len(question) > 4000 or language not in ("it", "en"):
+            raise ValueError("a question of at most 4000 characters")
+        # after "--" nothing is read as an option
+        command = program("assistant", "ask", "--kind", argv[2], "--lang", language, "--", str(path.resolve()), question)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    code = follow(command, path.parent, say)
+    if code == 3:
+        say({"type": "cancelled"})
+        return 3
+    if code:
+        say({"type": "error", "message": "the command ended with an error: see the log"})
+        return 2
+    say({"type": "done", "result": {}})
+    return 0
+
+
 def main(argv) -> int:
     out = os.fdopen(os.dup(1), "w", encoding="utf-8")
     os.dup2(2, 1)  # C libraries print on file 1 too
@@ -374,6 +446,15 @@ def main(argv) -> int:
     if argv[:1] == ["commands"]:
         say(schema())
         return 0
+    if argv[:1] == ["plugins"]:
+        say(plugins())
+        return 0
+    if argv[0] in ("plugin", "ask"):
+        try:
+            return run_outside(argv[0], argv, say)
+        except ValueError as error:
+            say({"type": "error", "message": str(error)})
+            return 2
     action, path = argv[0], Path(argv[1])
     if action == "status":
         say(status(path))

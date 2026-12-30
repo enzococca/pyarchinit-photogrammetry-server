@@ -31,6 +31,14 @@ enum Command {
         /// The Python that has pyarchinit-photogrammetry installed.
         #[arg(long, default_value = if cfg!(windows) { "python" } else { "python3" })]
         python: String,
+        /// Administrators may run the plugins' commands. Their arguments name files: only for people who
+        /// could use this machine anyway.
+        #[arg(long)]
+        plugin_commands: bool,
+        /// Turn the assistant on: claude, openai or local. It reads the project and answers; the key comes from
+        /// the server's environment (ANTHROPIC_API_KEY, OPENAI_API_KEY) or keychain.
+        #[arg(long, value_parser = ["claude", "openai", "local"])]
+        assistant: Option<String>,
     },
 }
 
@@ -54,8 +62,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             println!("administrator {name} ready");
         }
-        Command::Serve { listen, insecure_cookies, python } => {
-            let router = app(Arc::new(store), Config { data: args.data, secure_cookies: !insecure_cookies, python, engine: None });
+        Command::Serve { listen, insecure_cookies, python, plugin_commands, assistant } => {
+            let router = app(Arc::new(store), Config { data: args.data, secure_cookies: !insecure_cookies, python, engine: None, plugin_commands, assistant });
             let listener = tokio::net::TcpListener::bind(listen).await?;
             println!("PPG web on http://{listen}");
             if !insecure_cookies {
