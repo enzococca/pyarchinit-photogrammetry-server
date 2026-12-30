@@ -167,7 +167,7 @@ EDITS = [
     ("import_reference", [text("text", 1_000_000, lines=True)], _import_reference),
 ]
 REQUIRED = {"label", "camera", "x", "y", "marker", "a", "b", "distance", "text", "chunk", "points", "site", "area",
-            "us", "other", "name"}
+            "us", "other", "name", "steps", "source"}
 
 
 def points(name):
@@ -252,12 +252,39 @@ TOOLS = [
      archaeo.tin, "progress"),
     ("volume", "Volumi", "Volumes", [number("plane", "Quota del piano (m, vuoto: punto più basso)", "Plane height (m)", -1e5, 1e5)],
      archaeo.volume, True),
-    ("export", "Esporta", "Export", [choice("what", "Cosa", "What", list(archaeo.EXPORTS))], archaeo.export_product, True),
+    ("export", "Esporta", "Export", [choice("what", "Cosa", "What", [*archaeo.EXPORTS, "qgis"])], archaeo.export_product, True),
 ]
+
+
+STEPS = [c[0] for c in COMMANDS]
+
+
+def steps(name):
+    return {"name": name, "it": "Passi", "en": "Steps", "kind": "steps", "choices": STEPS, "default": None}
+
+
+def _batch(doc, v, progress, save):
+    """The chosen steps, in the order of the work, on the active chunk or on all: saved after each."""
+    chosen = [c for c in COMMANDS if c[0] in v["steps"]]
+    chunks = list(doc.chunks) if v["all_chunks"] else [doc.chunk]
+    total, done = len(chosen) * len(chunks), 0
+    for chunk in chunks:
+        doc.chunk = chunk
+        for command in chosen:
+            part = progress.sub(done / total, 1 / total)
+            part(0.0, f"batch {chunk.label}: {command[2]}")
+            command[4](chunk, values(command[3], {}), part)
+            progress.check()
+            if command[0] in ("dem", "ortho"):
+                chunk.meta["web_frame"] = archaeo.frame(chunk)
+            save()
+            done += 1
 
 
 def schema():
     return ([{"id": i, "it": it, "en": en, "params": params, "hidden": False} for i, it, en, params, _ in COMMANDS]
+            + [{"id": "batch", "it": "Elaborazione batch", "en": "Batch processing", "params": [steps("steps"), flag("all_chunks")],
+                "hidden": True, "batch": True}]
             + [{"id": i, "it": it, "en": en, "params": params, "hidden": True, "tool": True} for i, it, en, params, *_ in TOOLS]
             + [{"id": i, "it": i, "en": i, "params": params, "hidden": True} for i, params, *_ in EDITS + ARCHAEO])
 
@@ -266,7 +293,9 @@ def every():
     """id -> (parameters, function, whether its required ones must be given)."""
     return {**{c[0]: (c[3], c[4], False, False) for c in COMMANDS}, **{e[0]: (e[1], e[2], True, False) for e in EDITS},
             **{a[0]: (a[1], a[2], True, a[3]) for a in ARCHAEO},
-            **{t[0]: (t[3], t[4], False, t[5]) for t in TOOLS}}
+            **{t[0]: (t[3], t[4], False, t[5]) for t in TOOLS},
+            "batch": ([steps("steps"), flag("all_chunks")], None, True, False),
+            "import_project": ([text("source", 500)], None, True, False)}
 
 
 def values(params, given, required=False) -> dict:
@@ -278,7 +307,10 @@ def values(params, given, required=False) -> dict:
         value = given.get(p["name"], p["default"])
         if required and value is None and p["name"] in REQUIRED and not (p["name"] in ("x", "y") and len(params) == 5):
             raise ValueError(f"{p['name']}: missing")
-        if p["kind"] == "points":
+        if p["kind"] == "steps":
+            if not (isinstance(value, list) and value and all(s in p["choices"] for s in value)):
+                raise ValueError(f"{p['name']}: a list of steps among {p['choices']}")
+        elif p["kind"] == "points":
             if not (isinstance(value, list) and 2 <= len(value) <= 2000 and all(
                     isinstance(q, list) and len(q) == 2 and all(
                         isinstance(n, (int, float)) and not isinstance(n, bool) and abs(n) <= 1e8 for n in q)
@@ -517,6 +549,9 @@ def main(argv) -> int:
     if argv[:1] == ["commands"]:
         say(schema())
         return 0
+    if argv[:1] == ["importable"]:
+        say(archaeo.importable(Path(argv[1])))
+        return 0
     if argv[:1] == ["import"]:
         return import_project(argv, say)
     if argv[:1] == ["import-db"]:
@@ -589,7 +624,19 @@ def main(argv) -> int:
             return 0
         if on is not None and on != chunk.key:
             raise ValueError("the chunk shown is not the active one any more: reload the page")
-        if command[3] == "progress":
+        if argv[2] == "batch":
+            _batch(doc, values_of, progress, lambda: doc.save(path))
+            chunk = doc.chunk
+        elif argv[2] == "import_project":
+            if "--from" not in argv:
+                raise ValueError("this server has no import folder")
+            if not path.exists():
+                doc.save(path)
+            archaeo.append(doc, path, Path(argv[argv.index("--from") + 1]), values_of["source"], progress)
+            chunk = doc.chunk
+            for other in doc.chunks:
+                thumbnails(other, path.parent / "thumbs")
+        elif command[3] == "progress":
             command[1](chunk, path.parent, values_of, progress)
         elif command[3]:
             command[1](chunk, path.parent, values_of)
@@ -600,14 +647,19 @@ def main(argv) -> int:
         if argv[2] in ("dem", "ortho"):
             doc.chunk.meta["web_frame"] = archaeo.frame(doc.chunk)
         doc.save(path)
+        if argv[2] == "import_project":
+            archaeo.plan(doc.chunk, path.parent)
+            doc.save(path)
         if "web_removed" in doc.meta:
             tidy(doc, path.parent)
         thumbnails(doc.chunk, path.parent / "thumbs")  # for projects whose photos came without
         if argv[2] in ("dem", "ortho", "chunk_select", "chunk_remove", "chunk_add", "georef", "import_reference"):
             archaeo.plan(doc.chunk, path.parent)
-        if "--site" in argv and (argv[2] in {c[0] for c in COMMANDS} or argv[2] in ("classify", "clean") or argv[2].startswith("chunk_")):
+        if "--site" in argv and (argv[2] in {c[0] for c in COMMANDS} or argv[2] in ("classify", "clean", "batch", "import_project") or argv[2].startswith("chunk_")):
             title = argv[argv.index("--title") + 1] if "--title" in argv else None
             site(doc, Path(argv[argv.index("--site") + 1]), title)
+        if archaeo.database(path.parent).is_file():
+            archaeo.write_live(doc.chunk, path.parent)
         say({"type": "done", "result": status(path, doc)})
         return 0
     except Cancelled:

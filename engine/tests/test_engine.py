@@ -354,3 +354,51 @@ def test_the_plan_leaves_out_the_empty_margins(tmp_path):
     found = json.loads((tmp_path / "plan.json").read_text())
     assert (found["width"], found["height"]) == (200, 100)
     assert found["transform"] == [0.01, 0.0, 106.0, 0.0, -0.01, 46.0]
+
+
+def test_batch_runs_the_chosen_steps_in_order(project, tmp_path):
+    ppg, _ = fresh(project, tmp_path)
+    code, lines = run("run", ppg, "batch", stdin=json.dumps({"steps": ["dem", "ortho"], "all_chunks": False}) + "\n")
+    assert code == 0, lines[-3:]
+    said = [x["message"] for x in lines if x.get("message", "").startswith("batch")]
+    assert [m.split(": ")[1] for m in said] == ["DEM", "Orthomosaic"]
+    assert run("run", ppg, "batch", stdin='{"steps": ["rm"]}\n')[0] == 2
+    assert run("run", ppg, "batch", stdin='{"steps": []}\n')[0] == 2
+
+
+def test_projects_of_the_import_folder_become_chunks_with_linked_photos(project, tmp_path):
+    ppg, _ = fresh(project, tmp_path)
+    folder = tmp_path / "import"
+    import shutil
+
+    shutil.copytree(project / "data", folder / "data")
+    shutil.copy(project / "p.ppg", folder / "other.ppg")
+    shutil.copytree(project / "p.ppg.files", folder / "other.ppg.files")
+    code, (found,) = run("importable", folder)
+    assert found == ["other.ppg"]
+    code, lines = run("run", ppg, "import_project", "--from", folder, stdin='{"source": "other.ppg"}\n')
+    assert code == 0, lines[-3:]
+    status = lines[-1]["result"]
+    assert len(status["chunks"]) == 2 and status["photos"] == 20 and status["chunks"][1]["active"]
+    assert (ppg.parent / "photos" / status["cameras"][0]["file"]).is_symlink()
+    for bad in ("../p.ppg", "nothing.ppg", "/etc/passwd"):
+        assert run("run", ppg, "import_project", "--from", folder, stdin=json.dumps({"source": bad}) + "\n")[0] == 2
+
+
+def test_the_qgis_package_and_the_live_layers(project, tmp_path):
+    import sqlite3
+    import zipfile
+
+    ppg, triangle = fresh(project, tmp_path)
+    step(ppg, "pa_create", site="S")
+    status = step(ppg, "pa_draw", area="1", us="7", tipo="US", points=triangle)
+    live = json.loads((ppg.parent / "layers.geojson").read_text())
+    assert live["features"][0]["properties"]["us"] == "7" and live["features"][0]["geometry"]["type"] == "Polygon"
+    status = step(ppg, "export", what="qgis")
+    name = next(n for n in status["documents"] if "qgis" in n)
+    with zipfile.ZipFile(ppg.parent / "documents" / name) as z:
+        names = z.namelist()
+        assert any(n.endswith(".gpkg") for n in names) and any("ortho" in n for n in names), names
+        z.extractall(tmp_path / "q")
+    with sqlite3.connect(next((tmp_path / "q").rglob("*.gpkg"))) as db:
+        assert db.execute("SELECT us_s, area_s FROM unita").fetchall() == [("7", "1")]

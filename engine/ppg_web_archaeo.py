@@ -376,8 +376,11 @@ EXPORTS = {
 def export_product(chunk, root: Path, v: dict) -> None:
     """One file in the documents; an export of several files goes in as a zip."""
     what = v["what"]
-    suffix, write = EXPORTS[what]
     stem = re.sub(r"[^A-Za-z0-9-]+", "_", chunk.label).strip("_") or "chunk"
+    if what == "qgis":
+        qgis_package(chunk, root, _fresh(root / "documents", f"{stem}_qgis", ".zip"))
+        return
+    suffix, write = EXPORTS[what]
     with tempfile.TemporaryDirectory() as folder:
         write(chunk, Path(folder) / f"{what}{suffix}")
         made = [f for f in Path(folder).rglob("*") if f.is_file()]
@@ -411,19 +414,95 @@ def import_project(target: Path, source: Path, progress):
             shutil.copytree(files, copied, dirs_exist_ok=True)
     shutil.copy(source, target)
     doc = ppg.Document.open(target)
-    photos = target.parent / "photos"
-    photos.mkdir(exist_ok=True)
-    links = {}
-    for chunk_key, camera_key, path in wanted:
-        if path.is_file():
-            link = photos / f"{chunk_key}_{camera_key}_{re.sub(r'[^\w.-]', '_', path.name)}"
-            link.symlink_to(path)
-            links[chunk_key, camera_key] = f"./photos/{link.name}"
-    for chunk in doc.chunks:
-        for camera in chunk.cameras:
-            camera.path = links.get((chunk.key, camera.key), camera.path)
+    link_photos(doc, target, {(c, k): p for c, k, p in wanted})
     doc.save(target)
     return doc
+
+
+def link_photos(doc, target: Path, paths: dict) -> None:
+    """A link in ``photos/`` to each file of ``paths`` ((chunk key, camera key) -> file), and the camera on it."""
+    photos = target.parent / "photos"
+    photos.mkdir(exist_ok=True)
+    for chunk in doc.chunks:
+        for camera in chunk.cameras:
+            path = paths.get((chunk.key, camera.key))
+            if path is None or not path.is_file():
+                continue
+            link = photos / f"{chunk.key}_{camera.key}_{re.sub(r'[^\w.-]', '_', path.name)}"
+            if not link.exists():
+                link.symlink_to(path)
+            camera.path = f"./photos/{link.name}"
+
+
+IMPORTABLE = (".ppg", ".psx")
+
+
+def importable(folder: Path) -> list[str]:
+    """The projects under ``folder`` (three levels): PPG, Metashape, WebODM ``all.zip``."""
+    found = []
+    for depth in ("*", "*/*", "*/*/*"):
+        for path in folder.glob(depth):
+            if path.is_file() and (path.suffix.lower() in IMPORTABLE or path.name == "all.zip") \
+                    and not any(part.startswith(".") for part in path.relative_to(folder).parts):
+                found.append(path.relative_to(folder).as_posix())
+    return sorted(found)[:500]
+
+
+def append(doc, target: Path, folder: Path, source: str, progress) -> None:
+    """A project of the import folder as new chunks of this one, its photos linked."""
+    from pyarchinit_photogrammetry.core.append import append_projects
+
+    if source not in importable(folder):
+        raise ValueError("not a project of the import folder")
+    before = {c.key for c in doc.chunks}
+    results = append_projects(doc, [folder.resolve() / source], progress=progress)
+    failed = [r.error for r in results if r.error]
+    new = [c for c in doc.chunks if c.key not in before]
+    if failed or not new:
+        raise ValueError("; ".join(failed) or "nothing was imported")
+    outside = {(c.key, cam.key): cam.image_path(doc.path.parent).resolve() for c in new for cam in c.cameras}
+    link_photos(doc, target, {k: p for k, p in outside.items() if not p.is_relative_to(target.parent.resolve() / "photos")})
+    # a chunk with nothing in it gives way to what comes in
+    for empty in [c for c in doc.chunks if c.key in before and not c.cameras and not c.products and len(doc.chunks) > len(new)]:
+        doc.chunks.remove(empty)
+    doc.chunk = new[0]
+
+
+# ------------------------------------------------ layers: live for QGIS and RustGIS, and a package
+def features(chunk, root: Path) -> dict:
+    """The units of the database drawn on this chunk, as GeoJSON."""
+    found = summary(chunk, root) or {"polygons": []}
+    return {"type": "FeatureCollection", "name": "units",
+            **({"crs": {"type": "name", "properties": {"name": f"urn:ogc:def:crs:EPSG::{_epsg(chunk)}"}}} if _epsg(chunk) else {}),
+            "features": [{"type": "Feature", "properties": {"us": p["us"], "area": p["area"], "tipo": p["tipo"]},
+                          "geometry": {"type": "Polygon", "coordinates": [p["points"]]}} for p in found["polygons"]]}
+
+
+def write_live(chunk, root: Path) -> None:
+    """Rewritten after every change: QGIS and RustGIS read it again."""
+    part = root / "layers.geojson.part"
+    part.write_text(json.dumps(features(chunk, root)), encoding="utf-8")
+    part.replace(root / "layers.geojson")
+
+
+def qgis_package(chunk, root: Path, target: Path) -> None:
+    """The GeoPackage of the program's QGIS link (also read by RustGIS), with the orthomosaic and the DEM."""
+    from pyarchinit_photogrammetry.io.qgis_link import export_layers
+
+    units = [{"us": f["properties"]["us"], "us_s": f["properties"]["us"], "area_s": f["properties"]["area"],
+              "unita_tipo_s": f["properties"]["tipo"], "_geom": ("Polygon", f["geometry"]["coordinates"][0])}
+             for f in features(chunk, root)["features"]]
+    with tempfile.TemporaryDirectory() as folder:
+        export_layers(folder, {"units": {"kind": "polygon", "features": units}}, str(chunk.crs or ""))
+        with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+            for f in Path(folder).rglob("*"):
+                if f.is_file():
+                    z.write(f, f.relative_to(folder).as_posix())
+            for name in ("orthomosaic", "dem"):
+                path = chunk.product_path(name)
+                if path is not None and path.is_file():
+                    z.write(path, path.name, compress_type=zipfile.ZIP_STORED)
+
 
 
 def drawings_to_database(chunk, root: Path, site: str) -> int:
