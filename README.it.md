@@ -50,6 +50,11 @@ Due cose sono spente finché non le accendi:
   chiave viene dall'ambiente del server (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`); domande e dati letti vanno a quel
   servizio.
 
+I pannelli si ridimensionano trascinando i divisori. L'elaborazione batch esegue i passi scelti su un chunk o su
+tutti; `serve --import-folder CARTELLA` permette agli amministratori di importare i progetti PPG, Metashape e WebODM
+trovati lì; *QGIS / RustGIS* prepara il pacchetto GeoPackage e dà l'indirizzo del livello dal vivo delle US disegnate
+(in un solo verso).
+
 `ppg-server --data DIR import SIGLA progetto.ppg --python ...` porta un progetto PPG esistente nel web (i suoi
 file vengono copiati, le foto collegate e solo lette).
 

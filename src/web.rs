@@ -40,6 +40,8 @@ pub struct Config {
     pub plugin_commands: bool,
     /// The assistant's provider (``claude``, ``openai``, ``local``); None: no assistant.
     pub assistant: Option<String>,
+    /// The folder of this machine whose projects administrators may import; None: no import.
+    pub import_folder: Option<PathBuf>,
 }
 
 pub(crate) struct App {

@@ -39,6 +39,10 @@ pub(crate) fn routes() -> Router<Arc<App>> {
         .route("/app/api/p/{slug}/thumb/{name}", get(thumb))
         .route("/app/api/p/{slug}/plan.png", get(plan))
         .route("/app/api/p/{slug}/document/{name}", get(document))
+        .route("/app/api/importable", get(importable))
+        .route("/app/api/p/{slug}/import", post(import))
+        .route("/app/api/p/{slug}/layers.geojson", get(layers))
+        .route("/api/projects/{slug}/layers.geojson", get(token_layers))
         .route("/app/api/plugins", get(plugins))
         .route("/app/api/p/{slug}/plugin", post(plugin))
         .route("/app/api/p/{slug}/ask", post(ask))
@@ -81,6 +85,7 @@ async fn me(State(app): Shared, headers: HeaderMap) -> Answer<Json<Value>> {
         "admin": user.admin,
         "plugins": user.admin && app.config.plugin_commands,
         "assistant": app.config.assistant.is_some(),
+        "import": user.admin && app.config.import_folder.is_some(),
     })))
 }
 
@@ -405,4 +410,58 @@ async fn ask(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap, J
     let kind = app.config.assistant.clone().ok_or(StatusCode::NOT_FOUND)?;
     editor(&app, &headers, &slug)?;
     start_outside(&app, &slug, "ask", vec!["ask".into(), kind.into()], params).await
+}
+
+/// The folder to import from, for administrators of a server that has one; to the others it does not exist.
+fn importer(app: &App, headers: &HeaderMap) -> Answer<PathBuf> {
+    let user = user(app, headers)?;
+    app.config.import_folder.clone().filter(|_| user.admin).ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn importable(State(app): Shared, headers: HeaderMap) -> Answer<Json<Value>> {
+    let folder = importer(&app, &headers)?;
+    app.jobs.importable(folder).await.map(Json).ok_or(StatusCode::SERVICE_UNAVAILABLE)
+}
+
+async fn import(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap, Json(params): Json<Value>) -> Answer<StatusCode> {
+    let folder = importer(&app, &headers)?;
+    member(&app, &headers, &slug)?;
+    std::fs::create_dir_all(app.work_dir(&slug)).map_err(|_| StatusCode::INSUFFICIENT_STORAGE)?;
+    let args = vec![
+        "run".into(),
+        file(&app, &slug).into(),
+        "import_project".into(),
+        "--site".into(),
+        app.view_dir(&slug).into(),
+        "--title".into(),
+        app.store.project(&slug).ok_or(StatusCode::NOT_FOUND)?.title.into(),
+        "--from".into(),
+        folder.into(),
+    ];
+    let _files = app.sites.lock().await;
+    app.store.project(&slug).ok_or(StatusCode::NOT_FOUND)?;
+    if app.jobs.start(&slug, "import_project", args, params.to_string()) {
+        Ok(StatusCode::ACCEPTED)
+    } else {
+        Err(StatusCode::CONFLICT)
+    }
+}
+
+/// The units drawn, as GeoJSON rewritten after every change.
+async fn send_layers(app: &App, slug: &str) -> Answer<Response> {
+    let response = send(app.work_dir(slug).join("layers.geojson")).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store"), (header::CONTENT_TYPE, "application/geo+json")], response).into_response())
+}
+
+async fn layers(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap) -> Answer<Response> {
+    member(&app, &headers, &slug)?;
+    send_layers(&app, &slug).await
+}
+
+/// For QGIS or RustGIS on another machine: the personal token of *My account* instead of the session.
+async fn token_layers(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap) -> Answer<Response> {
+    let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
+    let user = app.store.by_token(token).ok_or(StatusCode::UNAUTHORIZED)?;
+    app.store.role(&user, &slug).ok_or(StatusCode::NOT_FOUND)?;
+    send_layers(&app, &slug).await
 }

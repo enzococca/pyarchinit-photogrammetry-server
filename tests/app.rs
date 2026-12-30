@@ -41,6 +41,7 @@ fn server_with(extras: bool) -> Server {
         engine: Some(engine),
         plugin_commands: extras,
         assistant: extras.then(|| "local".to_string()),
+        import_folder: extras.then(|| dir.path().to_path_buf()),
     };
     Server { router: app(store.clone(), config), store, dir }
 }
@@ -252,4 +253,29 @@ async fn plugins_and_the_assistant_are_off_until_the_server_turns_them_on() {
     let run = br#"{"name": "demo", "args": ["list"]}"#.to_vec();
     assert_eq!(s.send("root", "POST", "/app/api/p/tell/plugin", "application/json", run, ORIGIN).await.0, StatusCode::ACCEPTED);
     assert_eq!(s.finished("tell").await["outcome"], "done");
+}
+
+#[tokio::test]
+async fn importing_is_for_administrators_and_live_layers_take_a_token() {
+    let s = server();
+    assert_eq!(s.get("root", "/app/api/importable").await.0, StatusCode::NOT_FOUND, "no import folder");
+    let s = server_with(true);
+    assert_eq!(s.get("edi", "/app/api/importable").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(s.get("root", "/app/api/importable").await.1, serde_json::json!(["scavo.ppg"]));
+    let body = br#"{"source": "scavo.ppg"}"#.to_vec();
+    assert_eq!(s.send("edi", "POST", "/app/api/p/tell/import", "application/json", body.clone(), ORIGIN).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(s.send("root", "POST", "/app/api/p/tell/import", "application/json", body, ORIGIN).await.0, StatusCode::ACCEPTED);
+    assert_eq!(s.finished("tell").await["outcome"], "done");
+    // the layers, for QGIS on another machine: a personal token, or the session
+    std::fs::write(s.dir.path().join("work/tell/layers.geojson"), "{}").unwrap();
+    let id = s.store.verify("vera", PASSWORD).unwrap().id;
+    let token = s.store.new_token(id).unwrap();
+    let ask = |value: String| {
+        let r = Request::get("/api/projects/tell/layers.geojson").header(header::AUTHORIZATION, value).body(Body::empty()).unwrap();
+        s.router.clone().oneshot(r)
+    };
+    assert_eq!(ask(format!("Bearer {token}")).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(ask("Bearer guess".into()).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(s.get("vera", "/app/api/p/tell/layers.geojson").await.0, StatusCode::OK);
+    assert_eq!(s.get("out", "/app/api/p/tell/layers.geojson").await.0, StatusCode::NOT_FOUND);
 }

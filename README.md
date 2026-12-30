@@ -49,6 +49,10 @@ Two things are off until you turn them on:
 * `serve --assistant claude|openai|local`: editors ask the assistant about the project; it only reads. The key comes
   from the server's environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`); questions and what it reads go to that service.
 
+Panels are resized by dragging their dividers. Batch processing runs the chosen steps on one chunk or all;
+`serve --import-folder DIR` lets administrators import the PPG, Metashape and WebODM projects found there; *QGIS /
+RustGIS* makes the GeoPackage package and gives the address of the live layer of the drawn units (one way).
+
 `ppg-server --data DIR import SHORTNAME project.ppg --python ...` brings an existing PPG project into the web
 (its files are copied, its photos linked and only read).
 

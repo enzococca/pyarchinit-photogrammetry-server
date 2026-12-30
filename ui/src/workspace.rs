@@ -1,6 +1,6 @@
 //! The workspace of a project, laid out as the desktop program: workflow toolbar, project tree and
 //! references on the left, the views in the middle, photos and log below, the status bar.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gloo_net::http::Request;
 use gloo_timers::future::TimeoutFuture;
@@ -14,6 +14,8 @@ use crate::api::{fetch, italian, refusal, t, Command, Job, Marker, Project};
 use crate::photo::{markers_over, Canvas, Tool};
 use crate::plan::PlanView;
 use crate::units::{Matrix, Units};
+use crate::layers::Layers;
+use crate::split::{stored, Split};
 use crate::Icon;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -79,11 +81,18 @@ pub fn Workspace(slug: String) -> impl IntoView {
     let tab = RwSignal::new(Tab::Model);
     let camera = RwSignal::new(None::<u64>);
     let tool = RwSignal::new(Tool::Pan);
-    // left side: 0 workspace, 1 reference, 2 units
+    // left side: 0 workspace, 1 reference, 2 layers, 3 PyArchInit
     let side = RwSignal::new(0u8);
+    // the sizes of the panels, kept by the browser
+    let left = RwSignal::new(stored("ppg.left", 320.0));
+    let dock = RwSignal::new(stored("ppg.dock", 178.0));
+    let hidden = RwSignal::new(HashSet::<String>::new());
+    let batch = RwSignal::new(false);
+    let imports = RwSignal::new(None::<Vec<String>>);
+    let gis = RwSignal::new(false);
     let matrix = RwSignal::new(false);
     // what this server and this user have beyond the steps
-    let extras = RwSignal::new((false, false));
+    let extras = RwSignal::new((false, false, false));
     let plugins = RwSignal::new(None::<Vec<(String, String)>>);
     let asking = RwSignal::new(false);
     let menu = RwSignal::new(false);
@@ -120,7 +129,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
     });
     spawn_local(async move {
         if let Ok(me) = fetch::<Value>("/app/api/me").await {
-            extras.set((me["plugins"] == true, me["assistant"] == true));
+            extras.set((me["plugins"] == true, me["assistant"] == true, me["import"] == true));
         }
     });
     let alive = StoredValue::new(true);
@@ -231,6 +240,8 @@ pub fn Workspace(slug: String) -> impl IntoView {
         _ if id.starts_with("marker") || id.starts_with("pa_") || id.starts_with("chunk") || id == "scalebar" || id == "import_reference" => t("Salvo", "Saving").to_string(),
         "section" => t("Sezione", "Section").to_string(),
         "report" => "Report".to_string(),
+        "batch" => "Batch".to_string(),
+        "import" | "import_project" => t("Importo il progetto", "Importing the project").to_string(),
         "plugin" => "Plugin".to_string(),
         "ask" => t("Assistente", "Assistant").to_string(),
         _ => commands.get().iter().find(|c| c.id == id).map(|c| if italian() { c.it.clone() } else { c.en.clone() }).unwrap_or_else(|| id.to_string()),
@@ -495,7 +506,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
     let plan = Memo::new(move |_| project.with(|p| p.as_ref().and_then(|p| p.status.plan.map(|plan| (plan, p.view)))));
     let draw_area = move || match plan.get() {
         Some((plan, version)) => view! {
-            <PlanView url=format!("{}/plan.png?v={version}", base.get_value()) plan=plan database=database locked=locked run=command note=note/>
+            <PlanView url=format!("{}/plan.png?v={version}", base.get_value()) plan=plan database=database hidden=hidden locked=locked run=command note=note/>
         }.into_any(),
         None => view! { <div class="stage">{empty("ortho", t("Per disegnare serve un DEM o un'ortofoto.", "A DEM or an orthomosaic is needed to draw on."))}</div> }.into_any(),
     };
@@ -570,6 +581,80 @@ pub fn Workspace(slug: String) -> impl IntoView {
                     </div>
                 </div>
             </div>
+        }.into_any())
+    };
+
+    let chosen_steps = StoredValue::new((HashSet::<String>::new(), false));
+    let more = move || {
+        if batch.get() {
+            chosen_steps.set_value((HashSet::new(), false));
+            let boxes = STEPS.iter().filter(|s| !s.0.is_empty()).map(|(id, icon, colour)| {
+                let label = commands.get_untracked().iter().find(|c| c.id == *id).map(|c| if italian() { c.it.clone() } else { c.en.clone() }).unwrap_or_default();
+                view! {
+                    <label class="tick"><input type="checkbox" value=*id on:change=move |e| chosen_steps.update_value(|c| {
+                        if event_target_checked(&e) { c.0.insert(id.to_string()); } else { c.0.remove(*id); }
+                    })/><Icon name=icon colour=colour/>{label}</label>
+                }
+            }).collect_view();
+            return Some(view! {
+                <div class="shade"><div class="dialog" role="dialog" aria-modal="true" aria-label=t("Elaborazione batch", "Batch processing")>
+                    <h2>{t("Elaborazione batch", "Batch processing")}</h2>
+                    <p class="dim">{t("I passi scelti, nell'ordine del lavoro, con le impostazioni predefinite; il progetto è salvato dopo ognuno.",
+                        "The chosen steps, in the order of the work, with their defaults; the project is saved after each.")}</p>
+                    {boxes}
+                    <label class="tick"><input type="checkbox" on:change=move |e| chosen_steps.update_value(|c| c.1 = event_target_checked(&e))/>
+                        <b>{t("Su tutti i chunk", "On every chunk")}</b></label>
+                    <div class="end">
+                        <button class="plain" on:click=move |_| batch.set(false)>{t("Annulla", "Cancel")}</button>
+                        <button class="primary" id="batch-go" on:click=move |_| {
+                            let (steps, all) = chosen_steps.get_value();
+                            if !steps.is_empty() {
+                                batch.set(false);
+                                command.run(("batch", json!({"steps": steps.into_iter().collect::<Vec<_>>(), "all_chunks": all})));
+                            }
+                        }>{t("Avvia", "Start")}</button>
+                    </div>
+                </div></div>
+            }.into_any());
+        }
+        if gis.get() {
+            let address = web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default();
+            return Some(view! {
+                <div class="shade"><div class="dialog big" role="dialog" aria-modal="true" aria-label="QGIS / RustGIS">
+                    <h2>"QGIS / RustGIS"</h2>
+                    <b>{t("Pacchetto da aprire", "Package to open")}</b>
+                    <p class="dim">{t("Il GeoPackage del collegamento di PPG (le US disegnate) con ortofoto e DEM: lo scarichi da Documenti nell'area di lavoro.",
+                        "The GeoPackage of PPG's link (the drawn units) with orthomosaic and DEM: download it from Documents in the workspace.")}</p>
+                    <button class="plain" disabled=move || locked.get() on:click=move |_| { gis.set(false); side.set(0); command.run(("export", json!({"what": "qgis"}))); }>
+                        <Icon name="download" colour="green"/>{t("Prepara il pacchetto", "Make the package")}</button>
+                    <p><b>{t("Livello dal vivo", "Live layer")}</b></p>
+                    <p class="dim">{t("In QGIS: Layer > Aggiungi vettore > Protocollo HTTP(S), con l'intestazione Authorization: Bearer (il token di Il mio account); imposta l'aggiornamento automatico del layer.",
+                        "In QGIS: Layer > Add vector > Protocol HTTP(S), with the header Authorization: Bearer (the token of My account); set the layer to refresh by itself.")}</p>
+                    <p><code>{format!("{address}/api/projects/{}/layers.geojson", slug.get_value())}</code></p>
+                    <div class="end"><button class="plain" on:click=move |_| gis.set(false)>{t("Chiudi", "Close")}</button></div>
+                </div></div>
+            }.into_any());
+        }
+        let found = imports.get()?;
+        let chosen = StoredValue::new(found.first().cloned().unwrap_or_default());
+        Some(view! {
+            <div class="shade"><div class="dialog big" role="dialog" aria-modal="true" aria-label=t("Importa progetto", "Import project")>
+                <h2>{t("Importa progetto", "Import project")}</h2>
+                <p class="dim">{t("Progetti PPG, Metashape (.psx) e WebODM (all.zip) nella cartella di importazione del server: entrano come nuovi chunk. Gli originali sono solo letti.",
+                    "PPG, Metashape (.psx) and WebODM (all.zip) projects in the server's import folder: they come in as new chunks. The originals are only read.")}</p>
+                <select aria-label=t("Progetto", "Project") on:change=move |e| chosen.set_value(event_target_value(&e))>
+                    {found.iter().map(|f| view! { <option>{f.clone()}</option> }).collect_view()}
+                </select>
+                <div class="end">
+                    <button class="plain" on:click=move |_| imports.set(None)>{t("Annulla", "Cancel")}</button>
+                    <button class="primary" id="import-go" disabled=found.is_empty() on:click=move |_| {
+                        let source = chosen.get_value();
+                        imports.set(None);
+                        camera.set(None);
+                        outside("import", json!({"source": source}));
+                    }>{t("Importa", "Import")}</button>
+                </div>
+            </div></div>
         }.into_any())
     };
 
@@ -650,10 +735,14 @@ pub fn Workspace(slug: String) -> impl IntoView {
     };
 
     view! {
-        <div class="app">
+        <div class="app" style=move || format!("--left:{}px;--dock:{}px", left.get(), dock.get())>
             <header class="top">
                 <a href="#" title=t("Tutti i progetti", "All projects")><Icon name="projects" colour="amber"/></a>
                 <span class="name">{move || project.with(|p| p.as_ref().map(|p| p.title.clone()))}</span>
+                <button title=t("Mostra o nascondi i pannelli a sinistra", "Show or hide the left panels") aria-pressed=move || (left.get() > 0.0).to_string()
+                    on:click=move |_| crate::split::toggle("ppg.left", left, 320.0)>{t("Pannelli", "Panels")}</button>
+                <button title=t("Mostra o nascondi foto e registro", "Show or hide photos and log") aria-pressed=move || (dock.get() > 0.0).to_string()
+                    on:click=move |_| crate::split::toggle("ppg.dock", dock, 178.0)>{t("Foto e registro", "Photos and log")}</button>
                 <a href=format!("/p/{}", slug.get_value())>{t("Condivisione", "Sharing")}</a>
                 <a href="/account">{t("Il mio account", "My account")}</a>
             </header>
@@ -669,6 +758,20 @@ pub fn Workspace(slug: String) -> impl IntoView {
                 <button id="tools" title=t("Strumenti", "Tools") aria-haspopup="menu" aria-expanded=move || menu.get().to_string()
                     disabled=move || locked.get() on:click=move |_| menu.update(|m| *m = !*m)>
                     <Icon name="optimize" colour="slate"/><span class="word">{t("Strumenti", "Tools")}</span></button>
+                <button id="batch" title=t("Elaborazione batch", "Batch processing") disabled=move || locked.get() on:click=move |_| batch.set(true)>
+                    <Icon name="align" colour="green"/><span class="word">"Batch"</span></button>
+                <Show when=move || extras.get().2>
+                    <button id="import-project" title=t("Importa progetto", "Import project") disabled=move || running.get() on:click=move |_| {
+                        imports.set(Some(Vec::new()));
+                        spawn_local(async move {
+                            match fetch::<Vec<String>>("/app/api/importable").await {
+                                Ok(found) => imports.set(Some(found)),
+                                Err(e) => note.set(e),
+                            }
+                        });
+                    }><Icon name="projects" colour="amber"/><span class="word">{t("Importa", "Import")}</span></button>
+                </Show>
+                <button id="gis" title="QGIS / RustGIS" on:click=move |_| gis.set(true)><Icon name="georef" colour="green"/><span class="word">"QGIS / RustGIS"</span></button>
                 <button id="report" title="Report" disabled=move || locked.get() on:click=move |_| command.run(("report", json!({"language": if italian() { "it" } else { "en" }})))>
                     <Icon name="import" colour="indigo"/><span class="word">"Report"</span></button>
                 <Show when=move || extras.get().0>
@@ -692,15 +795,21 @@ pub fn Workspace(slug: String) -> impl IntoView {
                 <div class="tabs">
                     <button role="tab" class:on=move || side.get() == 0 on:click=move |_| side.set(0)>{t("Area di lavoro", "Workspace")}</button>
                     <button role="tab" class:on=move || side.get() == 1 on:click=move |_| side.set(1)>{t("Riferimenti", "Reference")}</button>
-                    <button role="tab" class:on=move || side.get() == 2 on:click=move |_| side.set(2)>"US"</button>
+                    <button role="tab" class:on=move || side.get() == 2 on:click=move |_| side.set(2)>"Layer"</button>
+                    <button role="tab" class:on=move || side.get() == 3 on:click=move |_| side.set(3)>"PyArchInit"</button>
                 </div>
-                <div class="scroll" style:display=move || if side.get() == 2 { "none" } else { "block" }>
+                <div class="scroll" style:display=move || { if side.get() > 1 { "none" } else { "block" } }>
                     {move || if side.get() == 1 { reference_panel().into_any() } else { tree().into_any() }}
                 </div>
                 <div class="scroll" style:display=move || if side.get() == 2 { "block" } else { "none" }>
+                    <Layers database=database hidden=hidden locked=locked run=command show=Callback::new(move |()| tab.set(Tab::Draw))/>
+                </div>
+                <div class="scroll" style:display=move || if side.get() == 3 { "block" } else { "none" }>
                     <Units base=base.get_value() database=database locked=locked run=command note=note changed=Callback::new(move |()| reload()) matrix=matrix/>
                 </div>
             </aside>
+            <Split name="ppg.left" size=left vertical=true usual=320.0/>
+            <Split name="ppg.dock" size=dock vertical=false usual=178.0/>
             <main class="view">
                 <div class="tabs">
                     {tab_button(Tab::Model, t("Modello", "Model"))}
@@ -745,6 +854,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
             {dialog_view}
             <Matrix database=database open=matrix/>
             {answer_or_command}
+            {more}
         </div>
     }
 }

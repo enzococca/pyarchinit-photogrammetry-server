@@ -18,6 +18,8 @@ pub fn PlanView(
     url: String,
     plan: Plan,
     database: Signal<Option<PyArchInit>>,
+    /// Layers switched off in the Layer panel.
+    hidden: RwSignal<std::collections::HashSet<String>>,
     locked: Signal<bool>,
     run: Callback<(&'static str, Value)>,
     note: RwSignal<String>,
@@ -52,7 +54,10 @@ pub fn PlanView(
         let path = move |world: &[[f64; 2]]| {
             world.iter().map(|w| { let (x, y) = plan.pixel(*w); format!("{x:.1},{y:.1}") }).collect::<Vec<_>>().join(" ")
         };
-        let polygons = database.get().map(|d| d.polygons).unwrap_or_default();
+        let off = hidden.get();
+        let labels = !off.contains(crate::layers::LABELS);
+        let polygons: Vec<_> = database.get().map(|d| d.polygons).unwrap_or_default().into_iter()
+            .filter(|p| !off.contains(&crate::layers::key(&p.area, &p.us, &p.tipo))).collect();
         // a unit in many pieces is named once, on the largest
         let area = |q: &[[f64; 2]]| q.windows(2).map(|w| w[0][0] * w[1][1] - w[1][0] * w[0][1]).sum::<f64>().abs();
         let mut largest = std::collections::HashMap::<(String, String, String), (usize, f64)>::new();
@@ -71,7 +76,7 @@ pub fn PlanView(
             let colour = if p.tipo == "USM" { "#ffd400" } else { "#ff2d55" };
             view! {
                 <polygon points=path(&p.points) fill=colour fill-opacity="0.18" stroke=colour stroke-width=2.0 * k></polygon>
-                {named.contains(&k_).then(|| view! {
+                {(labels && named.contains(&k_)).then(|| view! {
                     <text x=cx y=cy text-anchor="middle" fill="#fff" stroke="#000" stroke-width=3.0 * k paint-order="stroke" font-size=15.0 * k>
                         {format!("{} {}", p.tipo, p.us)}<title>{format!("area {}", p.area)}</title></text>
                 })}

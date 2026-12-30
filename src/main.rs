@@ -51,6 +51,9 @@ enum Command {
         /// the server's environment (ANTHROPIC_API_KEY, OPENAI_API_KEY) or keychain.
         #[arg(long, value_parser = ["claude", "openai", "local"])]
         assistant: Option<String>,
+        /// Administrators may import into a project the PPG, Metashape and WebODM projects found in this folder.
+        #[arg(long)]
+        import_folder: Option<PathBuf>,
     },
 }
 
@@ -95,8 +98,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             println!("administrator {name} ready");
         }
-        Command::Serve { listen, insecure_cookies, python, plugin_commands, assistant } => {
-            let router = app(Arc::new(store), Config { data: args.data, secure_cookies: !insecure_cookies, python, engine: None, plugin_commands, assistant });
+        Command::Serve { listen, insecure_cookies, python, plugin_commands, assistant, import_folder } => {
+            let router = app(Arc::new(store), Config { data: args.data, secure_cookies: !insecure_cookies, python, engine: None, plugin_commands, assistant, import_folder });
             let listener = tokio::net::TcpListener::bind(listen).await?;
             println!("PPG web on http://{listen}");
             if !insecure_cookies {

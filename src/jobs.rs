@@ -126,6 +126,11 @@ impl Jobs {
         self.ask(&["import-db".into(), project.into(), upload.into()]).await.is_some_and(|v| v["ok"] == true)
     }
 
+    pub async fn importable(&self, folder: PathBuf) -> Option<Value> {
+        let _one = self.asking.lock().await;
+        self.ask(&["importable".into(), folder.into()]).await
+    }
+
     pub async fn plugins(&self) -> Option<Value> {
         let _one = self.asking.lock().await;
         self.ask(&["plugins".into()]).await

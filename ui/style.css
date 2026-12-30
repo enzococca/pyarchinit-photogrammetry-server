@@ -24,8 +24,8 @@ svg.i{width:20px;height:20px;flex:none;fill:currentColor}
 .blue{color:#2f80ed}.violet{color:#8e44ad}.teal{color:#138d75}.indigo{color:#3f51b5}.green{color:#27ae60}
 .orange{color:#e67e22}.pink{color:#e84393}.brown{color:#8d6e63}.amber{color:#f39c12}.red{color:#e74c3c}.slate{color:#6c7a89}
 
-.app{display:grid;height:100%;grid-template-columns:320px 1fr;grid-template-rows:40px 52px 1fr 178px 28px;
-grid-template-areas:"top top" "tools tools" "left view" "dock dock" "status status"}
+.app{display:grid;height:100%;grid-template-columns:var(--left,320px) 5px minmax(0,1fr);grid-template-rows:40px 52px minmax(0,1fr) 5px var(--dock,178px) 28px;
+grid-template-areas:"top top top" "tools tools tools" "left across view" "along along along" "dock dock dock" "status status status"}
 .top{grid-area:top;display:flex;align-items:center;gap:14px;padding:0 14px;background:var(--panel);border-bottom:1px solid var(--border)}
 .top .name{font-weight:650;margin-right:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tools{grid-area:tools;display:flex;align-items:center;gap:2px;padding:0 10px;background:var(--panel);
@@ -135,3 +135,14 @@ textarea{font:inherit;color:inherit;background:var(--panel);border:1px solid var
 .menu{position:fixed;top:90px;right:12px;z-index:4;background:var(--panel);border:1px solid var(--border);border-radius:8px;
 box-shadow:0 10px 30px rgba(0,0,0,.25);display:flex;flex-direction:column;padding:6px;max-height:70vh;overflow:auto}
 .menu button{justify-content:flex-start;white-space:nowrap}
+
+.split{background:var(--border);touch-action:none;z-index:2}
+.split:hover,.split:focus-visible{background:var(--accent)}
+.split.across{grid-area:across;cursor:col-resize}
+.split.along{grid-area:along;cursor:row-resize}
+.left,.dock{overflow:hidden}
+.left{border-right:0}.dock{border-top:0}
+.top button{padding:2px 8px}
+.tick{display:flex;align-items:center;gap:6px;margin:5px 0}
+@media (max-width:800px){.split{display:none}.app{grid-template-columns:1fr;grid-template-rows:40px 52px 70vh auto auto 28px;
+grid-template-areas:"top" "tools" "view" "left" "dock" "status"}}
