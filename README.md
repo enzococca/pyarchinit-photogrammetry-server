@@ -44,7 +44,7 @@ One computation runs at a time.
 
 Two things are off until you turn them on:
 
-* `serve --plugin-commands`: administrators run every `ppg` command and the plugins' commands, each as a form. Their arguments name files
+* `serve --plugin-commands`: administrators run the `ppg` commands of a chosen list and the plugins' commands, each as a form. Their arguments name files
   of the server, so give it only to people who could use that machine anyway.
 * `serve --assistant claude|openai|local`: editors ask the assistant about the project; it only reads. The key comes
   from the server's environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`); questions and what it reads go to that service.

@@ -35,6 +35,8 @@ struct Argument {
     required: bool,
     flag: bool,
     many: bool,
+    #[serde(default)]
+    repeat: bool,
     choices: Vec<String>,
     default: Option<String>,
 }
@@ -58,9 +60,18 @@ fn line(sub: Option<&str>, general: &[Argument], own: &[Argument], typed: &HashM
                 }
                 continue;
             }
+            // several values: one per line, so that names may hold spaces
+            let lines = value.lines().map(str::trim).filter(|l| !l.is_empty());
+            if a.repeat {
+                for one in lines {
+                    out.extend(a.option.clone());
+                    out.push(one.to_string());
+                }
+                continue;
+            }
             out.extend(a.option.clone());
             if a.many {
-                out.extend(value.split_whitespace().map(String::from));
+                out.extend(lines.map(String::from));
             } else {
                 out.push(value);
             }
@@ -111,6 +122,8 @@ pub fn PluginForm(all: Vec<(String, String)>, close: Callback<()>, start: Callba
         } else if !a.choices.is_empty() {
             view! { <select on:change=move |e| set(event_target_value(&e))><option value="">"…"</option>
                 {a.choices.iter().map(|c| view! { <option>{c.clone()}</option> }).collect_view()}</select> }.into_any()
+        } else if a.many || a.repeat {
+            view! { <textarea rows="2" placeholder=t("un valore per riga", "one value per line") on:input=move |e| set(event_target_value(&e))></textarea> }.into_any()
         } else {
             view! { <input type="text" placeholder=hint on:input=move |e| set(event_target_value(&e))/> }.into_any()
         };

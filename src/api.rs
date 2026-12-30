@@ -20,6 +20,8 @@ const PHOTOS: [&str; 6] = ["jpg", "jpeg", "png", "tif", "tiff", "dng"];
 const MAX_PHOTOS: u64 = 20 << 30;
 const MAX_DATABASE: usize = 500 << 20;
 const MAX_DOCUMENT: usize = 2 << 30;
+/// Of a project's documents together: uploads must not fill the disk of every project.
+const MAX_DOCUMENTS: u64 = 20 << 30;
 const DATABASE: &str = "pyarchinit/pyarchinit_DB_folder/project.sqlite";
 
 type Shared = State<Arc<App>>;
@@ -484,7 +486,9 @@ async fn put_document(State(app): Shared, Path((slug, name)): Path<(String, Stri
     let full = |_| StatusCode::INSUFFICIENT_STORAGE;
     let folder = app.work_dir(&slug).join("documents");
     std::fs::create_dir_all(&folder).map_err(full)?;
-    let part = receive(&folder, request, MAX_DOCUMENT).await?;
+    let held: u64 = std::fs::read_dir(&folder).map_err(full)?.filter_map(|e| e.ok()?.metadata().ok()).map(|m| m.len()).sum();
+    let room = MAX_DOCUMENTS.checked_sub(held).ok_or(StatusCode::PAYLOAD_TOO_LARGE)?;
+    let part = receive(&folder, request, MAX_DOCUMENT.min(room as usize)).await?;
     let _files = app.sites.lock().await;
     editor(&app, &headers, &slug)?;
     part.persist_noclobber(folder.join(name)).map_err(|_| StatusCode::CONFLICT)?;

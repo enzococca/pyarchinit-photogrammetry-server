@@ -52,7 +52,13 @@ def spot(chunk, v, progress) -> None:
 def free_reshape(chunk, v, progress) -> None:
     from pyarchinit_photogrammetry.core import free_drawings
 
-    xyz = [[x, y, _height(chunk, x, y)] for x, y in v["points"]]
+    old = next((f for f in (chunk.meta.get("drawings") or {}).get("free", []) if f.get("id") == v["id"]), None)
+    if old is None:
+        raise ValueError("no such drawing")
+    had = old.get("xyz") or []
+    # a vertex not moved keeps its height: drawn on a wall or imported, it need not be the ground's
+    xyz = [next(([x, y, float(q[2])] for q in had if abs(q[0] - x) < 1e-3 and abs(q[1] - y) < 1e-3), None)
+           or [x, y, _height(chunk, x, y)] for x, y in v["points"]]
     free_drawings.update(chunk, v["id"], xyz=xyz)
 
 
@@ -222,8 +228,23 @@ def plugin_form(name: str) -> dict:
 
 
 # ---------------------------------------------------------------------------- the program's own commands
-# not offered: they run code, serve, change the installation or have their own place in the interface
-NOT_OFFERED = {"run", "web", "plugins", "plugin", "assistant", "demo", "gui", "shell", "bench"}
+# The commands offered, by name: a new command of the program is not published until it is added here. Left out:
+# what runs code or steps written in a file, serves or waits for work, installs, reaches other machines or the
+# account's PyArchInit database, creates or replaces the project, or reads another project's paths.
+ALLOWED = frozenset("""
+add-panoramas add-photos add-video align align-chunks calc calibrate-colours chunk-distances classify classify-apply
+classify-lines classify-train classify-units clean-cloud clean-model clean-tie-points colour-scan confidence contours
+coregister crop cut-model dem dem-fill-voids dense detect-markers develop-raw drawings3d duplicate-chunk elevation
+export export-metashape export-webodm field-check gnss.atx gnss.baseline gnss.convert gnss.crs gnss.events gnss.geoid
+gnss.log gnss.mrk gnss.positions gnss.ppk gnss.ppp gnss.stations gnss.status ifc ifc-project import-model import-scans
+info lens-model light-model markers.scalebar markers.sheet markers.turntable mask.colour merge-chunks merge-models
+mesh mosaic.build mosaic.list mosaic.remove multispectral munsell normal-map optimize orient ortho paradata patch
+photos.disable photos.enable plan-slices pottery precision process qfield quality reference refine-markers
+region-markers relief report satellite scalebar section stakes.accept stakes.find stones tables thermal ties.add
+ties.auto ties.check ties.confirm ties.from-markers ties.height ties.heights ties.import ties.known ties.list
+ties.plan-height ties.remeasure ties.remove ties.solve timeline tin.build tin.contours tin.dem tin.export tin.volume
+video water.basin water.correct water.factor water.level water.show water.table
+""".split())
 
 
 def program_commands() -> dict:
@@ -236,11 +257,11 @@ def program_commands() -> dict:
 
     def walk(command, path):
         for name, sub in sorted(getattr(command, "commands", {}).items()):
-            if getattr(sub, "hidden", False) or (not path and name in NOT_OFFERED):
+            if getattr(sub, "hidden", False):
                 continue
             if getattr(sub, "commands", None):
                 walk(sub, [*path, name])
-            else:
+            elif ".".join([*path, name]) in ALLOWED:
                 found[".".join(["ppg", *path, name])] = sub
 
     walk(typer.main.get_command(app), [])
@@ -269,7 +290,9 @@ def program_form(name: str) -> dict:
         both = flag and getattr(p, "secondary_opts", None)
         arguments.append({
             "name": p.name, "option": None if both or not option else p.opts[-1], "help": getattr(p, "help", None) or "",
-            "required": bool(p.required), "flag": flag and not both, "many": p.nargs != 1 or bool(getattr(p, "multiple", False)),
+            "required": bool(p.required), "flag": flag and not both, "many": p.nargs != 1,
+            # given once per value: --x a --x b
+            "repeat": bool(option and getattr(p, "multiple", False)),
             "choices": [p.opts[-1], p.secondary_opts[-1]] if both else choices,
             "default": None if default is None or flag or callable(default) else str(getattr(default, "value", default)),
         })

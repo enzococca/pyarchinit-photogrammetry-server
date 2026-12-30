@@ -44,7 +44,7 @@ calcolo alla volta.
 
 Due cose sono spente finché non le accendi:
 
-* `serve --plugin-commands`: gli amministratori eseguono ogni comando `ppg` e quelli dei plugin, ciascuno come modulo. Gli argomenti
+* `serve --plugin-commands`: gli amministratori eseguono i comandi `ppg` di un elenco scelto e quelli dei plugin, ciascuno come modulo. Gli argomenti
   nominano file del server: dallo solo a chi potrebbe comunque usare quella macchina.
 * `serve --assistant claude|openai|local`: i redattori interrogano l'assistente sul progetto; legge soltanto. La
   chiave viene dall'ambiente del server (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`); domande e dati letti vanno a quel

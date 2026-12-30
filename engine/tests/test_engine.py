@@ -546,3 +546,21 @@ def test_a_vertex_of_a_unit_or_a_drawing_is_moved(project, tmp_path):
     status = step(ppg, "pa_reshape", gid=status["pyarchinit"]["polygons"][0]["gid"], points=moved)
     (polygon,) = status["pyarchinit"]["polygons"]
     assert any(abs(x - moved[2][0]) < 0.001 for x, _ in polygon["points"])
+
+
+def test_program_commands_are_a_chosen_list_and_stay_in_the_project(project, tmp_path):
+    _, (found,) = run("plugins")
+    named = {p["name"] for p in found}
+    assert {"ppg.info", "ppg.dem", "ppg.gnss.ppk", "ppg.elevation"} <= named
+    for gone in ("ppg.batch", "ppg.append", "ppg.node", "ppg.remote", "ppg.update", "ppg.new", "ppg.import-metashape",
+                 "ppg.pyarchinit.publish", "ppg.us-proposal", "ppg.relink", "ppg.thermal-sdk", "ppg.photo3d-job"):
+        assert gone not in named, gone
+    ppg, _ = fresh(project, tmp_path)
+    (ppg.parent / "photos").mkdir(exist_ok=True)
+    outside = tmp_path / "original.jpg"
+    outside.write_text("keep")
+    (ppg.parent / "photos" / "link.jpg").symlink_to(outside)
+    for bad in (str(tmp_path / "x.dxf"), "../x.dxf", "~/x.dxf", "--out=/tmp/x.dxf", "photos/link.jpg"):
+        code, lines = run("plugin", ppg, stdin=json.dumps({"name": "ppg.info", "args": ["p.ppg", bad]}) + "\n")
+        assert code == 2 and "project" in lines[-1]["message"], (bad, lines[-1])
+    assert outside.read_text() == "keep"

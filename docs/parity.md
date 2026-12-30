@@ -1,7 +1,9 @@
 # Parity with the desktop program (2026-12-30)
 
 Menus and panels as listed by the program itself (2.6.2). With `--plugin-commands` an administrator also has
-every `ppg` command (139) and every plugin command as a form: what the table lists as missing in the interface
+a chosen list of 120 `ppg` commands and every plugin command as a form (not offered: batch files, append,
+imports that replace the project, the account's PyArchInit, workers and remotes, updates; arguments may name
+only places inside the project): what the table lists as missing in the interface
 (elevations, prints, pottery, GNSS, multispectral, thermal, satellite, masks, SAM) can be run that way where the
 command line offers it, with files added to the project. Those forms were generated and not tried one by one. **web** = in the browser, **part** = some of it,
 **no** = not yet.

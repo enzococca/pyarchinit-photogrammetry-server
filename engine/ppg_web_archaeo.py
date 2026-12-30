@@ -560,5 +560,11 @@ def reshape(chunk, root: Path, v: dict) -> None:
     shape = Polygon(v["points"])
     if len(v["points"]) < 3 or not shape.is_valid or shape.area <= 0:
         raise ValueError("a unit is a polygon of at least three points that does not cross itself")
-    if not _open(root).update_unit(int(v["gid"]), geometry=shape, crs=chunk.crs):
+    pa = _open(root)
+    for unit in pa.us_polygons(_site(pa), crs=chunk.crs):
+        if int(unit.attributes.get("gid") or 0) == int(v["gid"]):
+            parts = getattr(unit.geometry, "geoms", [unit.geometry])
+            if len(parts) > 1 or len(parts[0].interiors):
+                raise ValueError("a unit in several pieces or with holes is edited in QGIS: moving a vertex here would lose the rest")
+    if not pa.update_unit(int(v["gid"]), geometry=shape, crs=chunk.crs):
         raise ValueError("no such polygon")

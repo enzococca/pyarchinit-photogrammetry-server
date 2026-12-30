@@ -519,7 +519,9 @@ def follow(command, cwd: Path, say) -> int:
     import subprocess
 
     child = subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                             text=True, errors="replace", env={**os.environ, "PYTHONUNBUFFERED": "1", "COLUMNS": "100"})
+                             text=True, errors="replace", env={**os.environ, "PYTHONUNBUFFERED": "1", "COLUMNS": "100",
+                                  # a command that looks for PyArchInit finds the project's, never the account's
+                                  "PYARCHINIT_HOME": str(cwd / "pyarchinit")})
     stopped = []
 
     def listen():
@@ -537,6 +539,17 @@ def follow(command, cwd: Path, say) -> int:
     return 3 if stopped else code
 
 
+def confined(args: list[str], folder: Path) -> None:
+    """A command works inside the project: no argument may name a place outside it, directly, through ``..``
+    or through a link (the photos are links to originals)."""
+    root = folder.resolve()
+    for arg in args:
+        value = arg.split("=", 1)[1] if arg.startswith("-") and "=" in arg else arg
+        if value.startswith(("/", "~", "\\")) or re.match(r"^[A-Za-z]:", value) or ".." in re.split(r"[\\/]", value) or (
+                value and not (root / value).resolve().is_relative_to(root)):
+            raise ValueError(f"{arg!r} is outside the project: use names inside it, such as documents/name")
+
+
 def run_outside(action, argv, say) -> int:
     path = Path(argv[1])
     given = json.loads(sys.stdin.readline() or "{}")
@@ -546,6 +559,7 @@ def run_outside(action, argv, say) -> int:
             raise ValueError("no such plugin command")
         if not (isinstance(args, list) and len(args) <= 60 and all(isinstance(a, str) and len(a) <= 500 for a in args)):
             raise ValueError("at most 60 arguments of 500 characters")
+        confined(args, path.parent)
         command = program(*name.split(".")[1:], *args) if name.startswith("ppg.") else program("plugin", name, *args)
     else:
         question, language = given.get("question"), given.get("language", "it")
