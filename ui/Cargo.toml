@@ -1,0 +1,23 @@
+[package]
+name = "ppg-ui"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+authors = ["Enzo Cocca <enzo.ccc@gmail.com>"]
+
+# built with trunk for wasm32, not part of the server's build
+[workspace]
+
+[dependencies]
+leptos = { version = "0.8", features = ["csr"] }
+gloo-net = { version = "0.6", default-features = false, features = ["http", "json"] }
+gloo-timers = { version = "0.3", features = ["futures"] }
+web-sys = { version = "0.3", features = ["FormData", "FileList", "File", "Blob", "HtmlInputElement", "HtmlSelectElement", "Window", "Location", "Navigator"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+console_error_panic_hook = "0.1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1

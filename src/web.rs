@@ -54,6 +54,7 @@ pub fn app(store: Arc<Store>, config: Config) -> Router {
     let state = Arc::new(App { store, config, jobs: Arc::new(jobs), failures: Mutex::default(), hashing: tokio::sync::Semaphore::new(HASHING), sites: Default::default() });
     Router::new()
         .merge(crate::api::routes())
+        .merge(crate::ui::routes())
         .route("/", get(|| async { Redirect::to("/projects") }))
         .route("/login", get(login_page).post(login))
         .route("/logout", post(logout))
@@ -326,6 +327,7 @@ async fn project(State(app): Shared, Path(slug): Path<String>, headers: HeaderMa
     } else {
         format!("<p>{}</p>", lang.t("Il rilievo non e' ancora stato caricato.", "The survey has not been uploaded yet."))
     };
+    body += &format!("<p class=open><a href=/app/#{slug}>{}</a>", lang.t("Lavora sul progetto (foto ed elaborazione)", "Work on the project (photos and processing)"));
     if role == Role::Editor {
         body += &format!(
             "<h2>{}</h2><p>{}<form method=post action=/p/{slug}/upload enctype=multipart/form-data>\

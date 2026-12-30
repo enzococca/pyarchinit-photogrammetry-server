@@ -115,6 +115,8 @@ async fn run(State(app): Shared, Path((slug, command)): Path<(String, String)>, 
         command.clone().into(),
         "--site".into(),
         app.site_dir(&slug).into(),
+        "--title".into(),
+        app.store.project(&slug).ok_or(StatusCode::NOT_FOUND)?.title.into(),
     ];
     let _files = app.sites.lock().await;
     editor(&app, &headers, &slug)?;

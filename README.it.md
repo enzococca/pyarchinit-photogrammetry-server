@@ -32,6 +32,18 @@ rilievi.example.org {
 
 Con un altro proxy conserva l'intestazione `Host` e consenti richieste grandi.
 
+## Elaborare le foto nel browser
+
+Il server calcola con [pyarchinit-photogrammetry](https://github.com/enzococca/pyarchinit-photogrammetry)
+installato sulla stessa macchina: indica il suo Python con `serve --python /percorso/python`. In un progetto il
+redattore aggiunge le foto, lancia allineamento, nuvola densa, modello, texture, DEM e ortofoto con avanzamento e
+annullamento, apre le viste e scarica i risultati. Si esegue un calcolo alla volta. Non ci sono ancora: marker e
+punti di controllo (quindi senza GPS i risultati non sono in scala), misure sulle foto, stratigrafia, PyArchInit,
+plugin.
+
+L'interfaccia è in `ui/` (Rust, Leptos). I file compilati sono in `ui/dist`; per ricompilarli:
+`rustup target add wasm32-unknown-unknown`, `cargo install trunk --version 0.21.14`, `cd ui && trunk build --release`.
+
 ## Pubblicare un rilievo
 
 In PPG: `ppg web build progetto.ppg sito`, comprimi la cartella `sito` in uno zip e caricalo nella pagina del

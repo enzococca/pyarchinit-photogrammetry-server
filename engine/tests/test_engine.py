@@ -49,7 +49,7 @@ def test_the_steps_from_photos_to_orthomosaic(project):
     ppg = project / "p.ppg"
     for command, params in (("align", '{"quality": "medium"}'), ("dense", '{"quality": "low"}'),
                             ("mesh", "{}"), ("texture", "{}"), ("dem", "{}"), ("ortho", "{}")):
-        code, lines = run("run", ppg, command, "--site", project / "site", stdin=params + "\n")
+        code, lines = run("run", ppg, command, "--site", project / "site", "--title", "Trincea A", stdin=params + "\n")
         assert code == 0 and lines[-1]["type"] == "done", (command, lines[-3:])
         assert any(x["type"] == "progress" for x in lines)
     _, (status,) = run("status", ppg)
@@ -57,6 +57,7 @@ def test_the_steps_from_photos_to_orthomosaic(project):
     assert {"point_cloud", "model", "model_textured", "dem", "orthomosaic"} <= set(status["products"])
     assert (project / "site" / "index.html").is_file() and (project / "site" / "data" / "ortho.tif").is_file()
     assert not (project / "site.new").exists()
+    assert "Trincea A" in (project / "site" / "site.json").read_text()
 
 
 def test_a_step_is_cancelled_and_the_project_stays_readable(project):

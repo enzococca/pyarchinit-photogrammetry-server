@@ -3,7 +3,7 @@
     ppg_web_engine.py commands                      the steps and their parameters (one JSON line)
     ppg_web_engine.py status PROJECT                what the project holds (one JSON line)
     ppg_web_engine.py add PROJECT FOLDER            the photos of FOLDER into the project
-    ppg_web_engine.py run PROJECT ID [--site DIR]   the step ID, values as a JSON line on stdin
+    ppg_web_engine.py run PROJECT ID [--site DIR] [--title T]   the step ID, values as a JSON line on stdin
 
 ``add`` and ``run`` answer with JSON lines: ``progress`` (``fraction``, ``message``) and at the end ``done``,
 ``error`` (``message``) or ``cancelled``. A line ``cancel`` on stdin stops the step. Exit: 0 done, 2 error,
@@ -102,7 +102,7 @@ def status(path: Path) -> dict:
                       if p.resolve().is_relative_to(path.parent.resolve())}}
 
 
-def site(doc, folder: Path) -> None:
+def site(doc, folder: Path, title: str | None = None) -> None:
     """The views of the project, rebuilt beside the ones shown and then put in their place."""
     new, old = folder.with_name(folder.name + ".new"), folder.with_name(folder.name + ".old")
     for leftover in (new, old):
@@ -113,7 +113,7 @@ def site(doc, folder: Path) -> None:
     from pyarchinit_photogrammetry.io.site import DEFAULT_PRODUCTS
 
     # until there is a model to look at, the cloud itself
-    doc.export_site(new, products=DEFAULT_PRODUCTS if doc.chunk.product_path("model") else (*DEFAULT_PRODUCTS, "cloud"))
+    doc.export_site(new, title=title, products=DEFAULT_PRODUCTS if doc.chunk.product_path("model") else (*DEFAULT_PRODUCTS, "cloud"))
     if folder.exists():
         folder.rename(old)
     new.rename(folder)
@@ -179,7 +179,8 @@ def main(argv) -> int:
         progress.check()
         doc.save(path)
         if "--site" in argv:
-            site(doc, Path(argv[argv.index("--site") + 1]))
+            title = argv[argv.index("--title") + 1] if "--title" in argv else None
+            site(doc, Path(argv[argv.index("--site") + 1]), title)
         say({"type": "done", "result": status(path)})
         return 0
     except Cancelled:
