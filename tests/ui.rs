@@ -25,7 +25,7 @@ async fn the_application_and_its_files() {
     assert_eq!(page.status(), StatusCode::OK);
     let policy = page.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().to_string();
     assert!(policy.contains("script-src 'self' 'wasm-unsafe-eval' 'sha256-"), "{policy}");
-    assert!(!policy.contains("'unsafe-inline'; script") && policy.contains("frame-ancestors 'none'"));
+    assert!(policy.contains("frame-src 'self'") && policy.contains("img-src 'self' data:") && policy.contains("frame-ancestors 'none'"));
     for (file, kind) in [("ppg-ui.js", "text/javascript"), ("ppg-ui_bg.wasm", "application/wasm"), ("style.css", "text/css")] {
         let r = get(&format!("/app/{file}"), &cookie).await.unwrap();
         assert_eq!((r.status(), r.headers()[header::CONTENT_TYPE].to_str().unwrap()), (StatusCode::OK, kind));

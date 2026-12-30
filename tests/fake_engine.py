@@ -15,7 +15,9 @@ if sys.argv[1] == "commands":
 elif sys.argv[1] == "status":
     project = Path(sys.argv[2])
     files = {"dem": "dem.tif"} if (project.parent / "dem.tif").exists() else {}
-    say({"photos": 0, "aligned": 0, "products": list(files), "files": files})
+    photos = project.parent / "photos"
+    cameras = [{"key": k, "file": f.name} for k, f in enumerate(sorted(photos.glob("*")))] if photos.exists() else []
+    say({"photos": len(cameras), "aligned": 0, "products": list(files), "files": files, "cameras": cameras})
 elif sys.argv[1] == "add":
     say({"type": "done", "result": {"photos": len(list(Path(sys.argv[3]).iterdir()))}})
 else:
@@ -28,4 +30,7 @@ else:
             sys.exit(3)
         time.sleep(30)
     (Path(sys.argv[2]).parent / "dem.tif").write_text("heights")
+    view = Path(sys.argv[sys.argv.index("--site") + 1])
+    view.mkdir(parents=True, exist_ok=True)
+    (view / "index.html").write_text("<p>view</p>")
     say({"type": "done", "result": {}})

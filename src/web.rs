@@ -142,6 +142,10 @@ impl App {
         self.config.data.join("work").join(slug)
     }
 
+    pub(crate) fn view_dir(&self, slug: &str) -> PathBuf {
+        self.config.data.join("views").join(slug)
+    }
+
     pub(crate) fn site_dir(&self, slug: &str) -> PathBuf {
         self.config.data.join("sites").join(slug)
     }
@@ -406,20 +410,39 @@ async fn site_root(State(app): Shared, Path(slug): Path<String>, headers: Header
 }
 
 async fn site_file(State(app): Shared, request: Request) -> Result<Response, Response> {
-    // /p/<slug>/site/<rest>, taken from the raw path so that ServeDir decodes <rest> once
-    let path = request.uri().path().to_string();
-    let mut parts = path.splitn(5, '/').skip(2);
-    let (slug, rest) = (parts.next().unwrap_or(""), parts.nth(1).unwrap_or(""));
-    app.member(request.headers(), slug)?;
+    let (slug, rest) = slug_and_rest(&request, 2);
+    app.member(request.headers(), &slug)?;
+    let folder = app.site_dir(&slug);
+    serve_folder(&app, request, &folder, &format!("/p/{slug}/site/"), &rest, "'none'").await
+}
+
+/// The views the engine writes of a project: shown inside the application.
+pub(crate) async fn view_file(State(app): Shared, request: Request) -> Result<Response, Response> {
+    let (slug, rest) = slug_and_rest(&request, 3);
+    app.member(request.headers(), &slug)?;
+    let folder = app.view_dir(&slug);
+    serve_folder(&app, request, &folder, &format!("/app/view/{slug}/"), &rest, "'self'").await
+}
+
+/// ``/p/<slug>/site/<rest>`` (slug third) and ``/app/view/<slug>/<rest>`` (fourth), from the raw path so that
+/// ServeDir decodes <rest> once.
+fn slug_and_rest(request: &Request, at: usize) -> (String, String) {
+    // "", "p", slug, "site", rest  |  "", "app", "view", slug, rest
+    let parts: Vec<&str> = request.uri().path().splitn(5, '/').collect();
+    let slug = parts.get(if at == 2 { 2 } else { 3 }).copied().unwrap_or("");
+    (slug.to_string(), parts.get(4).copied().unwrap_or("").to_string())
+}
+
+async fn serve_folder(app: &App, request: Request, folder: &std::path::Path, prefix: &str, rest: &str, ancestors: &str) -> Result<Response, Response> {
     // a service worker would answer with pages of its own, without the policy below
     if request.headers().contains_key("service-worker") {
         return Err(not_found());
     }
-    if !valid_name(slug) {
+    if !prefix.split('/').all(|p| p.is_empty() || valid_name(p)) {
         return Err(not_found());
     }
     let origin = app.origin(request.headers()).ok_or_else(not_found)?;
-    let here = format!("{origin}/p/{slug}/site/");
+    let here = format!("{origin}{prefix}");
     // A site is script an editor wrote, on our own address: it may load and read only its project, open no
     // window or frame and send no form, so that it cannot act as whoever is looking at it.
     let policy = format!(
@@ -427,7 +450,7 @@ async fn site_file(State(app): Shared, request: Request) -> Result<Response, Res
          script-src {here} 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src {here} 'unsafe-inline'; \
          img-src {here} data: blob:; connect-src {here} data: blob:; worker-src {here} blob:; font-src {here} data:; \
          media-src {here} blob:; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; \
-         frame-ancestors 'none'"
+         frame-ancestors {ancestors}"
     );
     let mut inner = Request::builder().method(request.method()).uri(format!("/{rest}"));
     for name in [header::RANGE, header::IF_MODIFIED_SINCE] {
@@ -436,12 +459,12 @@ async fn site_file(State(app): Shared, request: Request) -> Result<Response, Res
         }
     }
     let inner = inner.body(Body::empty()).map_err(|_| not_found())?;
-    let mut response = ServeDir::new(app.site_dir(slug)).oneshot(inner).await.into_response();
+    let mut response = ServeDir::new(folder).oneshot(inner).await.into_response();
     let headers = response.headers_mut();
     // ServeDir only sees <rest>: its "add a slash" would leave the project
     if headers.contains_key(header::LOCATION) {
-        let folder = format!("/p/{slug}/site/{rest}/");
-        headers.insert(header::LOCATION, HeaderValue::from_str(&folder).map_err(|_| not_found())?);
+        let slashed = format!("{prefix}{rest}/");
+        headers.insert(header::LOCATION, HeaderValue::from_str(&slashed).map_err(|_| not_found())?);
     }
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&policy).map_err(|_| not_found())?);
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
@@ -686,6 +709,7 @@ async fn new_project(State(app): Shared, headers: HeaderMap, Form(f): Form<NewPr
         app.jobs.forget(&f.slug).await;
         let _ = std::fs::remove_dir_all(app.site_dir(&f.slug));
         let _ = std::fs::remove_dir_all(app.work_dir(&f.slug));
+        let _ = std::fs::remove_dir_all(app.view_dir(&f.slug));
     }
     back_to_admin(&headers, &user, result)
 }
@@ -698,6 +722,7 @@ async fn delete_project(State(app): Shared, Path(slug): Path<String>, headers: H
         app.jobs.forget(&slug).await;
         let _ = std::fs::remove_dir_all(app.site_dir(&slug));
         let _ = std::fs::remove_dir_all(app.work_dir(&slug));
+        let _ = std::fs::remove_dir_all(app.view_dir(&slug));
     }
     back_to_admin(&headers, &user, result)
 }

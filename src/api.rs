@@ -33,6 +33,10 @@ pub(crate) fn routes() -> Router<Arc<App>> {
         .route("/app/api/p/{slug}/run/{command}", post(run))
         .route("/app/api/p/{slug}/cancel", post(cancel))
         .route("/app/api/p/{slug}/download/{product}", get(download))
+        .route("/app/api/p/{slug}/photo/{key}", get(photo))
+        .route("/app/api/p/{slug}/thumb/{key}", get(thumb))
+        .route("/app/view/{slug}/", get(crate::web::view_file))
+        .route("/app/view/{slug}/{*path}", get(crate::web::view_file))
 }
 
 fn user(app: &App, headers: &HeaderMap) -> Answer<User> {
@@ -92,7 +96,12 @@ async fn project(State(app): Shared, Path(slug): Path<String>, headers: HeaderMa
         "role": name_of(role),
         "status": status,
         "job": app.jobs.summary(&slug),
-        "site": app.site_dir(&slug).join("index.html").is_file(),
+        // when the views were written (0: none yet): a new number makes the browser load them again
+        "view": std::fs::metadata(app.view_dir(&slug).join("index.html"))
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as u64),
     })))
 }
 
@@ -114,7 +123,7 @@ async fn run(State(app): Shared, Path((slug, command)): Path<(String, String)>, 
         file(&app, &slug).into(),
         command.clone().into(),
         "--site".into(),
-        app.site_dir(&slug).into(),
+        app.view_dir(&slug).into(),
         "--title".into(),
         app.store.project(&slug).ok_or(StatusCode::NOT_FOUND)?.title.into(),
     ];
@@ -211,4 +220,32 @@ async fn download(State(app): Shared, Path((slug, product)): Path<(String, Strin
         response.headers_mut().insert(header::CONTENT_DISPOSITION, value);
     }
     Ok(response)
+}
+
+async fn send(path: PathBuf) -> Answer<Response> {
+    let inner = Request::new(Body::empty());
+    let response = ServeFile::new(path).oneshot(inner).await.into_response();
+    if response.status().is_success() {
+        Ok(([(header::CACHE_CONTROL, "private, max-age=3600")], response).into_response())
+    } else {
+        Err(StatusCode::NOT_FOUND)
+    }
+}
+
+async fn photo(State(app): Shared, Path((slug, key)): Path<(String, u64)>, headers: HeaderMap) -> Answer<Response> {
+    member(&app, &headers, &slug)?;
+    let status = app.jobs.status(&slug, file(&app, &slug)).await.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let name = status["cameras"]
+        .as_array()
+        .and_then(|all| all.iter().find(|c| c["key"] == key))
+        .and_then(|c| c["file"].as_str())
+        // the engine's names are the uploaded ones: still, nothing but a photo's name is opened
+        .and_then(photo_name)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    send(app.work_dir(&slug).join("photos").join(name)).await
+}
+
+async fn thumb(State(app): Shared, Path((slug, key)): Path<(String, u64)>, headers: HeaderMap) -> Answer<Response> {
+    member(&app, &headers, &slug)?;
+    send(app.work_dir(&slug).join("thumbs").join(format!("{key}.jpg"))).await
 }

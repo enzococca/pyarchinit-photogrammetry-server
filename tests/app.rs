@@ -161,3 +161,22 @@ async fn deleting_a_project_stops_its_job_and_removes_its_files() {
     assert_eq!(r.0, StatusCode::SEE_OTHER);
     assert!(!s.dir.path().join("work/tell").exists());
 }
+
+#[tokio::test]
+async fn photos_and_the_views_of_the_results_are_for_members() {
+    let s = server();
+    let body = b"--B\r\nContent-Disposition: form-data; name=\"photos\"; filename=\"a.jpg\"\r\n\r\npixels\r\n--B--\r\n".to_vec();
+    s.send("edi", "POST", "/app/api/p/tell/photos", "multipart/form-data; boundary=B", body, ORIGIN).await;
+    s.finished("tell").await;
+    s.post("edi", "/app/api/p/tell/run/align").await;
+    s.finished("tell").await;
+    assert_eq!(s.get("vera", "/app/api/p/tell/photo/0").await, (StatusCode::OK, Value::String("pixels".into())));
+    for path in ["/app/api/p/tell/photo/0", "/app/api/p/tell/thumb/0", "/app/view/tell/"] {
+        assert_eq!(s.get("out", path).await.0, StatusCode::NOT_FOUND, "{path}");
+    }
+    assert_eq!(s.get("vera", "/app/api/p/tell/photo/7").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(s.get("vera", "/app/view/tell/").await, (StatusCode::OK, Value::String("<p>view</p>".into())));
+    assert!(s.get("vera", "/app/api/p/tell").await.1["view"].as_u64().unwrap() > 0);
+    // what was computed is not the site someone published by hand
+    assert_eq!(s.get("vera", "/p/tell/site/").await.0, StatusCode::NOT_FOUND);
+}
