@@ -19,6 +19,7 @@ use crate::web::App;
 const PHOTOS: [&str; 6] = ["jpg", "jpeg", "png", "tif", "tiff", "dng"];
 const MAX_PHOTOS: u64 = 20 << 30;
 const MAX_DATABASE: usize = 500 << 20;
+const MAX_DOCUMENT: usize = 2 << 30;
 const DATABASE: &str = "pyarchinit/pyarchinit_DB_folder/project.sqlite";
 
 type Shared = State<Arc<App>>;
@@ -38,7 +39,7 @@ pub(crate) fn routes() -> Router<Arc<App>> {
         .route("/app/api/p/{slug}/photo/{key}", get(photo))
         .route("/app/api/p/{slug}/thumb/{name}", get(thumb))
         .route("/app/api/p/{slug}/plan.png", get(plan))
-        .route("/app/api/p/{slug}/document/{name}", get(document))
+        .route("/app/api/p/{slug}/document/{name}", get(document).put(put_document).layer(DefaultBodyLimit::disable()))
         .route("/app/api/importable", get(importable))
         .route("/app/api/p/{slug}/import", post(import))
         .route("/app/api/p/{slug}/layers.geojson", get(layers))
@@ -469,9 +470,43 @@ async fn token_layers(State(app): Shared, Path(slug): Path<String>, headers: Hea
 
 async fn plugin_form(State(app): Shared, Path(name): Path<String>, headers: HeaderMap) -> Answer<Json<Value>> {
     plugin_user(&app, &headers)?;
-    let fine = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c));
+    let fine = !name.is_empty() && !name.starts_with('.') && name.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c));
     if !fine {
         return Err(StatusCode::NOT_FOUND);
     }
     app.jobs.plugin_form(&name).await.map(Json).ok_or(StatusCode::NOT_FOUND)
+}
+
+/// A file for the project (positions, a raster, a list): into its documents, never over one already there.
+async fn put_document(State(app): Shared, Path((slug, name)): Path<(String, String)>, headers: HeaderMap, request: Request) -> Answer<StatusCode> {
+    editor(&app, &headers, &slug)?;
+    let name = plain(&name)?.to_string();
+    let full = |_| StatusCode::INSUFFICIENT_STORAGE;
+    let folder = app.work_dir(&slug).join("documents");
+    std::fs::create_dir_all(&folder).map_err(full)?;
+    let part = receive(&folder, request, MAX_DOCUMENT).await?;
+    let _files = app.sites.lock().await;
+    editor(&app, &headers, &slug)?;
+    part.persist_noclobber(folder.join(name)).map_err(|_| StatusCode::CONFLICT)?;
+    app.jobs.changed(&slug);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The body of an upload in a temporary file of `folder`, no larger than `limit`.
+async fn receive(folder: &std::path::Path, request: Request, limit: usize) -> Answer<tempfile::NamedTempFile> {
+    let full = |_| StatusCode::INSUFFICIENT_STORAGE;
+    let part = tempfile::Builder::new().prefix(".upload-").tempfile_in(folder).map_err(full)?;
+    let mut out = tokio::fs::File::from_std(part.reopen().map_err(full)?);
+    let mut body = request.into_body().into_data_stream();
+    let mut size = 0usize;
+    while let Some(chunk) = std::future::poll_fn(|cx| futures_core::Stream::poll_next(std::pin::Pin::new(&mut body), cx)).await {
+        let chunk = chunk.map_err(|_| StatusCode::BAD_REQUEST)?;
+        size += chunk.len();
+        if size > limit {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        out.write_all(&chunk).await.map_err(full)?;
+    }
+    out.flush().await.map_err(full)?;
+    Ok(part)
 }

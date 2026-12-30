@@ -16,6 +16,7 @@ enum Drawing {
     Point,
     Spot,
     Crop,
+    Move,
 }
 
 #[component]
@@ -35,13 +36,56 @@ pub fn PlanView(
     let unit = StoredValue::new(("1".to_string(), String::new(), "US".to_string()));
     let title = StoredValue::new(String::new());
 
+    // the vertex being moved: whose it is, its shape, which one
+    let held = StoredValue::new(None::<(Option<i64>, String, Vec<[f64; 2]>, usize)>);
     let start = move |what: Drawing| {
         unit.set_value(("1".to_string(), String::new(), "US".to_string())); // as the fields show
         title.set_value(String::new());
+        held.set_value(None);
         points.set(Vec::new());
         drawing.set(what);
     };
+    let grab = move |at: [f64; 2]| {
+        let mut best: Option<(f64, Option<i64>, String, Vec<[f64; 2]>, usize)> = None;
+        let polygons = database.get_untracked().map(|d| d.polygons).unwrap_or_default().into_iter().map(|p| {
+            let mut ring = p.points;
+            if ring.len() > 1 && ring.first() == ring.last() {
+                ring.pop();
+            }
+            (Some(p.gid), String::new(), ring)
+        });
+        for (gid, id, shape) in polygons.chain(free.get_untracked().into_iter().filter(|d| d.kind != "point").map(|d| (None, d.id, d.points))) {
+            for (k, q) in shape.iter().enumerate() {
+                let far = (q[0] - at[0]).hypot(q[1] - at[1]);
+                if best.as_ref().is_none_or(|b| far < b.0) {
+                    best = Some((far, gid, id.clone(), shape.clone(), k));
+                }
+            }
+        }
+        best.map(|b| (b.1, b.2, b.3, b.4))
+    };
     let click = Callback::new(move |(px, py): (f64, f64)| {
+        if drawing.get_untracked() == Drawing::Move {
+            let at = plan.world(px, py);
+            match held.get_value() {
+                None => {
+                    held.set_value(grab(at));
+                    if let Some((_, _, shape, k)) = held.get_value() {
+                        points.set(vec![shape[k]]);
+                    }
+                }
+                Some((gid, id, mut shape, k)) => {
+                    shape[k] = at;
+                    held.set_value(None);
+                    points.set(Vec::new());
+                    match gid {
+                        Some(gid) => run.run(("pa_reshape", json!({"gid": gid, "points": shape}))),
+                        None => run.run(("free_reshape", json!({"id": id, "points": shape}))),
+                    }
+                }
+            }
+            return;
+        }
         points.update(|p| p.push(plan.world(px, py)));
         let n = points.with_untracked(Vec::len);
         match drawing.get_untracked() {
@@ -147,7 +191,7 @@ pub fn PlanView(
                 on:click=move |_| start(Drawing::Section)><Icon name="measure" colour="indigo"/>{t("Sezione", "Section")}</button>
             {[(Drawing::Line, "draw-line", "Linea", "Line"), (Drawing::Polygon, "draw-polygon", "Poligono", "Polygon"),
               (Drawing::Point, "draw-point", "Punto", "Point"), (Drawing::Spot, "draw-spot", "Quota", "Spot height"),
-              (Drawing::Crop, "draw-crop", "Ritaglia", "Crop")].into_iter().map(|(what, id, it, en)| view! {
+              (Drawing::Crop, "draw-crop", "Ritaglia", "Crop"), (Drawing::Move, "draw-move", "Sposta vertici", "Move vertices")].into_iter().map(|(what, id, it, en)| view! {
                 <button class="plain" id=id disabled=locked class:on=move || drawing.get() == what on:click=move |_| start(what)>{t(it, en)}</button>
             }).collect_view()}
             <span class="grow dim">{move || match drawing.get() {
@@ -156,6 +200,7 @@ pub fn PlanView(
                 Drawing::Section => t("Clicca i due estremi della sezione.", "Click the two ends of the section."),
                 Drawing::Line | Drawing::Polygon => t("Clicca i vertici, poi Salva.", "Click the vertices, then Save."),
                 Drawing::Point => t("Clicca il punto.", "Click the point."),
+                Drawing::Move => t("Clicca un vertice, poi dove portarlo.", "Click a vertex, then where to take it."),
                 Drawing::Spot => t("Clicca dove vuoi la quota.", "Click where the height is wanted."),
                 Drawing::Crop => t("Disegna la zona da tenere, poi scegli cosa ritagliare.", "Draw what to keep, then choose what to crop."),
             }}</span>

@@ -287,3 +287,18 @@ async fn plugin_forms_are_for_administrators_who_run_them() {
     assert_eq!(s.get("root", "/app/api/plugins/demo/form").await.1["commands"][0]["name"], "list");
     assert_eq!(s.get("root", "/app/api/plugins/..%2Fx/form").await.0, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn files_are_added_to_a_project_by_its_editors() {
+    let s = server();
+    let put = |who: &'static str, name: &str, body: &'static [u8]| {
+        let path = format!("/app/api/p/tell/document/{name}");
+        let s = &s;
+        async move { s.send(who, "PUT", &path, "application/octet-stream", body.to_vec(), ORIGIN).await.0 }
+    };
+    assert_eq!(put("vera", "base.obs", b"x").await, StatusCode::FORBIDDEN);
+    assert_eq!(put("edi", "..%2Fproject.ppg", b"x").await, StatusCode::NOT_FOUND);
+    assert_eq!(put("edi", "base.obs", b"first").await, StatusCode::NO_CONTENT);
+    assert_eq!(put("edi", "base.obs", b"second").await, StatusCode::CONFLICT);
+    assert_eq!(std::fs::read(s.dir.path().join("work/tell/documents/base.obs")).unwrap(), b"first");
+}

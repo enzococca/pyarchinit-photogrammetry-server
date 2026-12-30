@@ -223,7 +223,7 @@ def tidy(doc, root: Path) -> None:
 US = [text("area", 20), text("us", 20), choice("tipo", "Tipo", "Type", ["US", "USM"])]
 # edits of what is on screen name the chunk they were made on
 ON_CHUNK = {"marker_add", "marker_place", "marker_unplace", "marker_reference", "marker_remove", "scalebar",
-            "section", "pa_draw", "free_add", "spot", "free_remove", "crop", "photo_enable"}
+            "section", "pa_draw", "free_add", "spot", "free_remove", "free_reshape", "pa_reshape", "crop", "photo_enable"}
 RELATIONS = ["Copre", "Coperto da", "Taglia", "Tagliato da", "Riempie", "Riempito da", "Si appoggia a",
              "Gli si appoggia", "Uguale a", "Si lega a"]
 
@@ -251,6 +251,7 @@ MORE = [
     ("free_add", [choice("kind", "Tipo", "Kind", ["line", "polygon", "point"]), text("title", 80, lines=True, default=""), points("points")], more.free_add),
     ("spot", [points("points")], more.spot),
     ("free_remove", [ident("id")], more.free_remove),
+    ("free_reshape", [ident("id"), points("points")], more.free_reshape),
     ("chunk_align", [whole("reference"), choice("method", "Metodo", "Method", ["markers", "points", "cameras"])], more.chunk_align),
     ("chunk_merge", [text("label", 60)], more.chunk_merge),
     ("photo_enable", [whole("camera"), flag("on")], more.photo_enable),
@@ -258,7 +259,7 @@ MORE = [
 ]
 # the edits that change the project file only: the last one can be taken back
 UNDOABLE = {"marker_add", "marker_place", "marker_unplace", "marker_reference", "marker_remove", "scalebar",
-            "import_reference", "free_add", "spot", "free_remove", "photo_enable"}
+            "import_reference", "free_add", "spot", "free_remove", "free_reshape", "photo_enable"}
 
 # the tools of the menu Strumenti: id, Italian, English, parameters, function, how it is called
 TOOLS = [
@@ -333,6 +334,7 @@ def schema():
             + [{"id": i, "it": it, "en": en, "params": params, "hidden": True, "tool": True} for i, it, en, params, *_ in TOOLS]
             + [{"id": i, "it": i, "en": i, "params": params, "hidden": True} for i, params, *_ in EDITS + ARCHAEO + MORE]
             + [{"id": "pa_erase", "it": "pa_erase", "en": "pa_erase", "params": [whole("gid")], "hidden": True},
+               {"id": "pa_reshape", "it": "pa_reshape", "en": "pa_reshape", "params": [whole("gid"), points("points")], "hidden": True},
                {"id": "undo", "it": "Annulla", "en": "Undo", "params": [], "hidden": True}])
 
 
@@ -344,6 +346,7 @@ def every():
             "batch": ([steps("steps"), flag("all_chunks")], None, True, False),
             **{m[0]: (m[1], m[2], True, False) for m in MORE},
             "pa_erase": ([whole("gid")], archaeo.erase, True, True),
+            "pa_reshape": ([whole("gid"), points("points")], archaeo.reshape, True, True),
             "undo": ([], None, True, False),
             "import_project": ([text("source", 500)], None, True, False)}
 
@@ -506,6 +509,8 @@ def plugins() -> list[dict]:
         match = re.match(r"^([a-z0-9][a-z0-9_-]*) {2,}(.*)$", line)
         if match:
             found.append({"name": match[1], "help": match[2]})
+    for name, command in more.program_commands().items():
+        found.append({"name": name, "help": (command.help or "").strip().split("\n")[0][:300]})
     return found
 
 
@@ -539,9 +544,9 @@ def run_outside(action, argv, say) -> int:
         name, args = given.get("name"), given.get("args", [])
         if name not in {p["name"] for p in plugins()}:
             raise ValueError("no such plugin command")
-        if not (isinstance(args, list) and len(args) <= 40 and all(isinstance(a, str) and len(a) <= 300 for a in args)):
-            raise ValueError("at most 40 arguments of 300 characters")
-        command = program("plugin", name, *args)
+        if not (isinstance(args, list) and len(args) <= 60 and all(isinstance(a, str) and len(a) <= 500 for a in args)):
+            raise ValueError("at most 60 arguments of 500 characters")
+        command = program(*name.split(".")[1:], *args) if name.startswith("ppg.") else program("plugin", name, *args)
     else:
         question, language = given.get("question"), given.get("language", "it")
         if not isinstance(question, str) or not question.strip() or len(question) > 4000 or language not in ("it", "en"):
@@ -605,7 +610,7 @@ def main(argv) -> int:
         return 0
     if argv[:1] == ["plugin-form"]:
         try:
-            say(more.plugin_form(argv[1]))
+            say(more.program_form(argv[1]) if argv[1].startswith("ppg.") else more.plugin_form(argv[1]))
         except ValueError as error:
             say({"type": "error", "message": str(error)})
             return 2

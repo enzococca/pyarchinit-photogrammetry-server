@@ -181,8 +181,9 @@ pub fn Workspace(slug: String) -> impl IntoView {
     let run = move |id: &'static str, mut params: Value| {
         const ON_CHUNK: [&str; 8] = ["marker_add", "marker_place", "marker_unplace", "marker_reference", "marker_remove", "scalebar", "section", "pa_draw"];
         const MORE_ON_CHUNK: [&str; 5] = ["free_add", "spot", "free_remove", "crop", "photo_enable"];
+        const SHAPES: [&str; 2] = ["free_reshape", "pa_reshape"];
         let active = project.with_untracked(|p| p.as_ref().and_then(|p| p.status.chunks.iter().find(|c| c.active).map(|c| c.key)));
-        if let (true, Some(chunk), Some(map)) = (ON_CHUNK.contains(&id) || MORE_ON_CHUNK.contains(&id), active, params.as_object_mut()) {
+        if let (true, Some(chunk), Some(map)) = (ON_CHUNK.contains(&id) || MORE_ON_CHUNK.contains(&id) || SHAPES.contains(&id), active, params.as_object_mut()) {
             map.insert("chunk".into(), json!(chunk));
         }
         spawn_local(async move {
@@ -292,6 +293,26 @@ pub fn Workspace(slug: String) -> impl IntoView {
         }).collect_view()
     };
 
+    let add_file = NodeRef::<html::Input>::new();
+    let send_file = move |event: web_sys::Event| {
+        let Some(input) = event.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
+        let Some(file) = input.files().and_then(|f| f.get(0)) else { return };
+        // the server takes plain names only
+        let name: String = file.name().chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+        spawn_local(async move {
+            let sent = match Request::put(&format!("{}/document/{name}", base.get_value())).body(file) {
+                Ok(request) => request.send().await,
+                Err(e) => Err(e),
+            };
+            match sent {
+                Ok(r) if r.ok() => reload(),
+                Ok(r) => note.set(refusal(r.status())),
+                Err(e) => note.set(e.to_string()),
+            }
+            input.set_value("");
+        });
+    };
+
     let tree = move || {
         let Some(p) = project.get() else { return ().into_any() };
         let aligned = p.status.cameras.iter().filter(|c| c.aligned).count();
@@ -354,6 +375,11 @@ pub fn Workspace(slug: String) -> impl IntoView {
                             <button class="plain" id="merge" on:click=move |_| command.run(("chunk_merge", json!({"label": t("Uniti", "Merged")})))>{t("Unisci chunk", "Merge chunks")}</button>
                         </div>
                     }
+                })}
+                {can.then(|| view! {
+                    <input type="file" node_ref=add_file class="hidden" on:change=send_file/>
+                    <button id="add-file" title=t("Un file che i comandi potranno leggere come documents/nome", "A file the commands can read as documents/name")
+                        on:click=move |_| if let Some(i) = add_file.get() { i.click() }><Icon name="import"/>{t("Carica un file", "Add a file")}</button>
                 })}
                 {(!p.status.documents.is_empty()).then(|| view! {
                     <p><b>{t("Documenti", "Documents")}</b></p>
@@ -782,7 +808,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
                 <button id="report" title="Report" disabled=move || locked.get() on:click=move |_| command.run(("report", json!({"language": if italian() { "it" } else { "en" }})))>
                     <Icon name="import" colour="indigo"/><span class="word">"Report"</span></button>
                 <Show when=move || extras.get().0>
-                    <button id="plugins" title="Plugin" disabled=move || running.get() on:click=open_plugins><Icon name="chunk" colour="violet"/><span class="word">"Plugin"</span></button>
+                    <button id="plugins" title=t("Plugin e comandi di PPG", "Plugins and PPG commands") disabled=move || running.get() on:click=open_plugins><Icon name="chunk" colour="violet"/><span class="word">{t("Comandi", "Commands")}</span></button>
                 </Show>
                 <Show when=move || extras.get().1 && editor.get()>
                     <button id="assistant" title=t("Assistente", "Assistant") on:click=move |_| { plugins.set(None); asking.set(true); }>

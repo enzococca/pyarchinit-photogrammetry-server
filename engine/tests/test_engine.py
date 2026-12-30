@@ -517,3 +517,32 @@ def test_import_from_the_command_line_keeps_every_chunk_and_takes_any_title(proj
     assert code == 0, lines[-3:]
     status = lines[-1]["result"]
     assert status["photos"] == 20 and {"dem", "orthomosaic"} <= set(status["products"]) and status["plan"]
+
+
+def test_the_programs_own_commands_are_listed_described_and_run(project):
+    code, (found,) = run("plugins")
+    named = [p["name"] for p in found]
+    assert any(n.startswith("ppg.") for n in named) and "ppg.run" not in named
+    assert not any(n.startswith(("ppg.web", "ppg.plugins", "ppg.assistant")) for n in named)
+    for name in (n for n in named if n.startswith("ppg.")):
+        assert run("plugin-form", name)[0] == 0, name  # every command can be described
+        if name == "ppg.gnss.atx":
+            break
+    code, (form,) = run("plugin-form", "ppg.dem")
+    assert code == 0 and form["commands"] == [] and any(a["name"] == "project" for a in form["arguments"])
+    code, lines = run("plugin", project / "p.ppg", stdin=json.dumps({"name": "ppg.info", "args": ["p.ppg"]}) + "\n")
+    assert code == 0, lines[-4:]
+    assert run("plugin", project / "p.ppg", stdin='{"name": "ppg.run", "args": []}\n')[0] == 2
+
+
+def test_a_vertex_of_a_unit_or_a_drawing_is_moved(project, tmp_path):
+    ppg, triangle = fresh(project, tmp_path)
+    moved = [triangle[0], triangle[1], [triangle[2][0] + 0.2, triangle[2][1]]]
+    status = step(ppg, "free_add", kind="line", title="a", points=triangle[:2])
+    status = step(ppg, "free_reshape", id=status["drawings"][0]["id"], points=moved[1:])
+    assert abs(status["drawings"][0]["points"][1][0] - moved[2][0]) < 0.001
+    step(ppg, "pa_create", site="S")
+    status = step(ppg, "pa_draw", area="1", us="1", tipo="US", points=triangle)
+    status = step(ppg, "pa_reshape", gid=status["pyarchinit"]["polygons"][0]["gid"], points=moved)
+    (polygon,) = status["pyarchinit"]["polygons"]
+    assert any(abs(x - moved[2][0]) < 0.001 for x, _ in polygon["points"])

@@ -18,7 +18,7 @@ PLAN_SIDE = 4096
 
 def documents(root: Path) -> list[str]:
     folder = root / "documents"
-    return sorted(f.name for f in folder.iterdir() if f.is_file()) if folder.is_dir() else []
+    return sorted(f.name for f in folder.iterdir() if f.is_file() and not f.name.startswith(".")) if folder.is_dir() else []
 
 
 def _fresh(folder: Path, stem: str, suffix: str) -> Path:
@@ -549,4 +549,16 @@ def drawings_to_database(chunks: list, root: Path, title: str) -> int:
 def erase(chunk, root: Path, v: dict) -> None:
     """One polygon off the plan; the form of its unit stays."""
     if not _open(root).delete_unit(int(v["gid"])):
+        raise ValueError("no such polygon")
+
+
+def reshape(chunk, root: Path, v: dict) -> None:
+    """A polygon of the plan with its vertices moved; its attributes stay."""
+    from shapely.geometry import Polygon
+
+    _drawable(chunk, root)
+    shape = Polygon(v["points"])
+    if len(v["points"]) < 3 or not shape.is_valid or shape.area <= 0:
+        raise ValueError("a unit is a polygon of at least three points that does not cross itself")
+    if not _open(root).update_unit(int(v["gid"]), geometry=shape, crs=chunk.crs):
         raise ValueError("no such polygon")

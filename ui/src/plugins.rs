@@ -42,7 +42,7 @@ struct Argument {
 /// The line the form stands for: positional arguments in their order, options with their names.
 fn line(sub: Option<&str>, general: &[Argument], own: &[Argument], typed: &HashMap<String, String>) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
-    let mut add = |arguments: &[Argument], out: &mut Vec<String>| -> Result<(), String> {
+    let add = |arguments: &[Argument], out: &mut Vec<String>| -> Result<(), String> {
         for a in arguments {
             let value = typed.get(&a.name).map(|v| v.trim().to_string()).unwrap_or_default();
             let value = if value.is_empty() && a.name == "project" { "project.ppg".to_string() } else { value };
@@ -119,8 +119,10 @@ pub fn PluginForm(all: Vec<(String, String)>, close: Callback<()>, start: Callba
 
     view! {
         <div class="shade">
-            <div class="dialog big scrolls" role="dialog" aria-modal="true" aria-label="Plugin">
-                <h2>"Plugin"</h2>
+            <div class="dialog big scrolls" role="dialog" aria-modal="true" aria-label=t("Plugin e comandi", "Plugins and commands")>
+                <h2>{t("Plugin e comandi di PPG", "Plugins and PPG commands")}</h2>
+                <p class="help">{t("I comandi che iniziano con ppg sono quelli del programma. Lavorano nella cartella del progetto: project.ppg e documents/nome.",
+                    "The commands starting with ppg are the program's own. They work in the project's folder: project.ppg and documents/name.")}</p>
                 <label>{t("Comando", "Command")}<select id="plugin-name" on:change=move |e| load(event_target_value(&e))>
                     {all.iter().map(|(name, _)| view! { <option value=name.clone()>{name.clone()}</option> }).collect_view()}
                 </select></label>

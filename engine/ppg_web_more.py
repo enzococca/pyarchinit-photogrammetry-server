@@ -49,6 +49,13 @@ def spot(chunk, v, progress) -> None:
     free_drawings.add(chunk, "point", [[x, y, z]], layer="Quote", name=f"q {z:.3f}")
 
 
+def free_reshape(chunk, v, progress) -> None:
+    from pyarchinit_photogrammetry.core import free_drawings
+
+    xyz = [[x, y, _height(chunk, x, y)] for x, y in v["points"]]
+    free_drawings.update(chunk, v["id"], xyz=xyz)
+
+
 def free_remove(chunk, v, progress) -> None:
     from pyarchinit_photogrammetry.core import free_drawings
 
@@ -212,3 +219,58 @@ def plugin_form(name: str) -> dict:
     finally:
         argparse.ArgumentParser.parse_args, argparse.ArgumentParser.parse_known_args = old
     return {"description": command.help, "arguments": [], "commands": []}  # no parser of its own: a line of text
+
+
+# ---------------------------------------------------------------------------- the program's own commands
+# not offered: they run code, serve, change the installation or have their own place in the interface
+NOT_OFFERED = {"run", "web", "plugins", "plugin", "assistant", "demo", "gui", "shell", "bench"}
+
+
+def program_commands() -> dict:
+    """``{"ppg.group.name": click command}`` of everything ``ppg`` can do."""
+    import typer
+
+    from pyarchinit_photogrammetry.cli import app
+
+    found = {}
+
+    def walk(command, path):
+        for name, sub in sorted(getattr(command, "commands", {}).items()):
+            if getattr(sub, "hidden", False) or (not path and name in NOT_OFFERED):
+                continue
+            if getattr(sub, "commands", None):
+                walk(sub, [*path, name])
+            else:
+                found[".".join(["ppg", *path, name])] = sub
+
+    walk(typer.main.get_command(app), [])
+    return found
+
+
+def _choices(p) -> list[str]:
+    """The values a parameter takes, when it names them: typer's parameters keep their type in different places."""
+    kind = getattr(p, "type", None) or getattr(p, "param_type", None) or getattr(p, "annotation", None)
+    values = getattr(kind, "choices", None) or getattr(kind, "__members__", None) or []
+    return [str(getattr(c, "value", c)) for c in values]
+
+
+def program_form(name: str) -> dict:
+    command = program_commands().get(name)
+    if command is None:
+        raise ValueError("no such command")
+    arguments = []
+    for p in command.params:
+        if getattr(p, "hidden", False) or p.name in ("help", "install_completion", "show_completion"):
+            continue
+        option = p.param_type_name == "option"
+        flag = bool(getattr(p, "is_flag", False))
+        choices = _choices(p)
+        default = p.default
+        both = flag and getattr(p, "secondary_opts", None)
+        arguments.append({
+            "name": p.name, "option": None if both or not option else p.opts[-1], "help": getattr(p, "help", None) or "",
+            "required": bool(p.required), "flag": flag and not both, "many": p.nargs != 1 or bool(getattr(p, "multiple", False)),
+            "choices": [p.opts[-1], p.secondary_opts[-1]] if both else choices,
+            "default": None if default is None or flag or callable(default) else str(getattr(default, "value", default)),
+        })
+    return {"description": (command.help or "").strip(), "arguments": arguments, "commands": []}
