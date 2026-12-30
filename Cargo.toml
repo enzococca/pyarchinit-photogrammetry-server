@@ -1,0 +1,26 @@
+[package]
+name = "ppg-server"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+authors = ["Enzo Cocca <enzo.ccc@gmail.com>"]
+description = "PPG web: the surveys of pyarchinit-photogrammetry behind a login, on your own server"
+
+[dependencies]
+axum = { version = "0.8", features = ["multipart"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "fs"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+argon2 = { version = "0.5", features = ["std"] }
+rand = "0.8"
+sha2 = "0.10"
+zip = { version = "4", default-features = false, features = ["deflate"] }
+serde = { version = "1", features = ["derive"] }
+futures-core = "0.3"
+tempfile = "3"
+clap = { version = "4", features = ["derive"] }
+rpassword = "7"
+
+[profile.release]
+strip = false

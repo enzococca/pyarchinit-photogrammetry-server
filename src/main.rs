@@ -1,0 +1,66 @@
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use clap::{Parser, Subcommand};
+use ppg_server::store::Store;
+use ppg_server::web::{app, Config};
+
+/// PPG web: the surveys of pyarchinit-photogrammetry behind a login.
+#[derive(Parser)]
+#[command(version)]
+struct Args {
+    /// Folder of the database and of the sites.
+    #[arg(long, default_value = "data")]
+    data: PathBuf,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Create an administrator (or set their new password); the password is asked.
+    Admin { name: String },
+    /// Start the server.
+    Serve {
+        #[arg(long, default_value = "127.0.0.1:8090")]
+        listen: SocketAddr,
+        /// Without https (a local network): the cookie is also sent in clear.
+        #[arg(long)]
+        insecure_cookies: bool,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args = Args::parse();
+    std::fs::create_dir_all(&args.data)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&args.data, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let store = Store::open(&args.data.join("ppg.db")).map_err(|e| format!("database: {e:?}"))?;
+    match args.command {
+        Command::Admin { name } => {
+            let password = rpassword::prompt_password("Password (10 characters or more): ")?;
+            if store.users().iter().any(|u| u.name == name && u.admin) {
+                store.set_password(&name, &password).map_err(|e| format!("{e:?}"))?;
+            } else {
+                store.create_user(&name, &password, true).map_err(|e| format!("{e:?}"))?;
+            }
+            println!("administrator {name} ready");
+        }
+        Command::Serve { listen, insecure_cookies } => {
+            let router = app(Arc::new(store), Config { data: args.data, secure_cookies: !insecure_cookies });
+            let listener = tokio::net::TcpListener::bind(listen).await?;
+            println!("PPG web on http://{listen}");
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async {
+                    let _ = tokio::signal::ctrl_c().await;
+                })
+                .await?;
+        }
+    }
+    Ok(())
+}
