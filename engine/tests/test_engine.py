@@ -128,3 +128,30 @@ def test_edits_are_checked(project):
                             ("detect", {"type": "everything"})):
         code, lines = run("run", ppg, command, stdin=json.dumps(params) + "\n")
         assert code == 2 and lines[-1]["type"] == "error", (command, lines[-2:])
+
+
+def test_a_photo_that_cannot_be_read_is_left_out_and_named(project, tmp_path):
+    import shutil
+
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    for photo in sorted((project / "data" / "photos").glob("*.jpg"))[:2]:
+        shutil.copy(photo, folder)
+    (folder / "bad.jpg").write_text("not a picture")
+    code, lines = run("add", tmp_path / "p.ppg", folder)
+    assert code == 0 and lines[-1] == {"type": "done", "result": lines[-1]["result"]}
+    assert lines[-1]["result"]["photos"] == 2 and not (folder / "bad.jpg").exists()
+    assert any("bad.jpg" in x.get("message", "") for x in lines)
+    assert str(tmp_path) not in json.dumps(lines)
+
+
+def test_views_leave_the_folders_of_other_projects_alone(project, tmp_path):
+    import shutil
+
+    shutil.copytree(project, tmp_path / "w")
+    for name in ("tell.old", "tell.new"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "keep").write_text("x")
+    code, _ = run("run", tmp_path / "w" / "p.ppg", "georef", "--site", tmp_path / "tell", stdin="{}\n")
+    run("run", tmp_path / "w" / "p.ppg", "dem", "--site", tmp_path / "tell", stdin="{}\n")
+    assert (tmp_path / "tell.old" / "keep").exists() and (tmp_path / "tell.new" / "keep").exists()

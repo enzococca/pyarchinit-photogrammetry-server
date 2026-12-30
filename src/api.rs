@@ -154,6 +154,45 @@ fn photo_name(given: &str) -> Option<String> {
     fine.then(|| name.to_string())
 }
 
+/// The upload under its name. A photo already there is what the project was computed from and is never replaced:
+/// the same content is not kept twice, another one (the camera numbering again) gets a name of its own.
+fn keep(mut part: tempfile::NamedTempFile, folder: &std::path::Path, name: &str) -> std::io::Result<()> {
+    let (stem, extension) = name.rsplit_once('.').unwrap_or((name, "jpg"));
+    for k in 1..10_000 {
+        let target = folder.join(if k == 1 { name.to_string() } else { format!("{stem} ({k}).{extension}") });
+        match part.persist_noclobber(&target) {
+            Ok(_) => return Ok(()),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                part = e.file;
+                if same(part.path(), &target)? {
+                    return Ok(());
+                }
+            }
+            Err(e) => return Err(e.error),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
+fn same(a: &std::path::Path, b: &std::path::Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    if std::fs::metadata(a)?.len() != std::fs::metadata(b)?.len() {
+        return Ok(false);
+    }
+    let (mut a, mut b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    let (mut x, mut y) = ([0u8; 1 << 16], [0u8; 1 << 16]);
+    loop {
+        let n = a.read(&mut x)?;
+        if n == 0 {
+            return Ok(true);
+        }
+        b.read_exact(&mut y[..n])?;
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+    }
+}
+
 async fn photos(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap, mut form: Multipart) -> Answer<StatusCode> {
     editor(&app, &headers, &slug)?;
     if app.jobs.busy(&slug) {
@@ -163,16 +202,12 @@ async fn photos(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap
     let full = |_| StatusCode::INSUFFICIENT_STORAGE;
     std::fs::create_dir_all(&folder).map_err(full)?;
     let mut size = 0u64;
-    let mut kept = 0;
+    let mut recognised = 0;
     while let Some(mut field) = form.next_field().await.map_err(|_| StatusCode::BAD_REQUEST)? {
         let Some(name) = field.file_name().and_then(photo_name) else { continue };
-        let target = folder.join(name);
-        // a photo already there is what the project was computed from: it is not replaced
-        if target.exists() {
-            continue;
-        }
-        let part = folder.join(".part");
-        let mut out = tokio::fs::File::create(&part).await.map_err(full)?;
+        // a file of its own for each upload: two at once must not write into each other
+        let part = tempfile::Builder::new().prefix(".part-").tempfile_in(&folder).map_err(full)?;
+        let mut out = tokio::fs::File::from_std(part.reopen().map_err(full)?);
         while let Some(chunk) = field.chunk().await.map_err(|_| StatusCode::BAD_REQUEST)? {
             size += chunk.len() as u64;
             if size > MAX_PHOTOS {
@@ -181,10 +216,11 @@ async fn photos(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap
             out.write_all(&chunk).await.map_err(full)?;
         }
         out.flush().await.map_err(full)?;
-        std::fs::rename(&part, target).map_err(full)?;
-        kept += 1;
+        keep(part, &folder, &name).map_err(full)?;
+        recognised += 1;
     }
-    if kept == 0 {
+    // photos already here are read too: an earlier upload may have stopped before the engine read them
+    if recognised == 0 {
         return Err(StatusCode::BAD_REQUEST);
     }
     let _files = app.sites.lock().await;

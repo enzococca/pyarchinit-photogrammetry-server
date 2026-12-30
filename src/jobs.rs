@@ -29,7 +29,8 @@ pub struct State {
 
 struct Job {
     state: Mutex<State>,
-    cancel: watch::Sender<bool>,
+    /// 1: stop by yourself; 2: killed now (the project is going away).
+    cancel: watch::Sender<u8>,
     over: watch::Sender<bool>,
 }
 
@@ -38,8 +39,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Returns once a cancel is asked (keeps no borrow of the channel across an await).
-async fn asked_to_stop(cancel: &mut watch::Receiver<bool>) {
-    let _ = cancel.wait_for(|c| *c).await;
+async fn asked_to_stop(cancel: &mut watch::Receiver<u8>, level: u8) {
+    let _ = cancel.wait_for(|c| *c >= level).await;
 }
 
 pub struct Jobs {
@@ -49,6 +50,8 @@ pub struct Jobs {
     jobs: Mutex<HashMap<String, Arc<Job>>>,
     /// What `status` last said of each project: asked again after every job.
     status: Mutex<HashMap<String, Value>>,
+    /// One `status` process at a time: each takes as much memory as a small step.
+    asking: tokio::sync::Mutex<()>,
     schema: tokio::sync::OnceCell<Value>,
 }
 
@@ -70,6 +73,7 @@ impl Jobs {
             turn: Arc::new(Semaphore::new(1)),
             jobs: Mutex::default(),
             status: Mutex::default(),
+            asking: Default::default(),
             schema: tokio::sync::OnceCell::new(),
         })
     }
@@ -98,8 +102,15 @@ impl Jobs {
         if let Some(known) = lock(&self.status).get(slug) {
             return Some(known.clone());
         }
+        let _one = self.asking.lock().await;
+        if let Some(known) = lock(&self.status).get(slug) {
+            return Some(known.clone());
+        }
         let status = self.ask(&["status".into(), project.into()]).await?;
-        lock(&self.status).insert(slug.into(), status.clone());
+        // a job that started meanwhile will say something newer
+        if !self.busy(slug) {
+            lock(&self.status).insert(slug.into(), status.clone());
+        }
         Some(status)
     }
 
@@ -119,14 +130,17 @@ impl Jobs {
                 return false;
             }
             let state = State { running: true, command: name.into(), ..State::default() };
-            let job = Arc::new(Job { state: Mutex::new(state), cancel: watch::channel(false).0, over: watch::channel(false).0 });
+            let job = Arc::new(Job { state: Mutex::new(state), cancel: watch::channel(0).0, over: watch::channel(false).0 });
             jobs.insert(slug.into(), job.clone());
             job
         };
         let (this, slug) = (self.clone(), slug.to_string());
         tokio::spawn(async move {
-            let (outcome, error) = this.follow(&job, args, input).await;
-            lock(&this.status).remove(&slug);
+            let (outcome, error, result) = this.follow(&job, args, input).await;
+            match result {
+                Some(status) if status.get("cameras").is_some() => lock(&this.status).insert(slug.clone(), status),
+                _ => lock(&this.status).remove(&slug),
+            };
             {
                 let mut state = lock(&job.state);
                 state.running = false;
@@ -138,13 +152,13 @@ impl Jobs {
         true
     }
 
-    async fn follow(&self, job: &Job, args: Vec<OsString>, input: String) -> (String, Option<String>) {
-        let failed = |why: String| ("error".to_string(), Some(why));
-        let cancelled = ("cancelled".to_string(), None);
+    async fn follow(&self, job: &Job, args: Vec<OsString>, input: String) -> (String, Option<String>, Option<Value>) {
+        let failed = |why: String| ("error".to_string(), Some(why), None);
+        let cancelled = ("cancelled".to_string(), None, None);
         let mut cancel = job.cancel.subscribe();
         let _turn = tokio::select! {
             turn = self.turn.clone().acquire_owned() => turn,
-            _ = asked_to_stop(&mut cancel) => return cancelled,
+            _ = asked_to_stop(&mut cancel, 1) => return cancelled,
         };
         let spawned = self.command().args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn();
         let mut child = match spawned {
@@ -156,6 +170,7 @@ impl Jobs {
         };
         let _ = stdin.write_all(format!("{input}\n").as_bytes()).await;
         let mut lines = BufReader::new(stdout).lines();
+        let mut killing = cancel.clone();
         let mut end = None;
         let mut asked = false;
         let deadline = tokio::time::sleep(Duration::from_secs(3600 * 24 * 365));
@@ -177,15 +192,19 @@ impl Jobs {
                             }
                         }
                         Some(kind @ ("done" | "cancelled" | "error")) => {
-                            end = Some((kind.to_string(), event["message"].as_str().map(String::from)));
+                            end = Some((kind.to_string(), event["message"].as_str().map(String::from), event.get("result").cloned()));
                         }
                         _ => {}
                     }
                 }
-                _ = asked_to_stop(&mut cancel), if !asked => {
+                _ = asked_to_stop(&mut cancel, 1), if !asked => {
                     asked = true;
                     let _ = stdin.write_all(b"cancel\n").await;
                     deadline.as_mut().reset(tokio::time::Instant::now() + PATIENCE);
+                }
+                _ = asked_to_stop(&mut killing, 2) => {
+                    let _ = child.start_kill();
+                    break;
                 }
                 _ = &mut deadline => {
                     let _ = child.start_kill();
@@ -203,7 +222,7 @@ impl Jobs {
 
     pub fn cancel(&self, slug: &str) {
         if let Some(job) = lock(&self.jobs).get(slug) {
-            job.cancel.send_replace(true);
+            job.cancel.send_modify(|c| *c = (*c).max(1));
         }
     }
 
@@ -211,7 +230,7 @@ impl Jobs {
     pub async fn forget(&self, slug: &str) {
         let job = lock(&self.jobs).remove(slug);
         if let Some(job) = job {
-            job.cancel.send_replace(true);
+            job.cancel.send_replace(2);
             let mut over = job.over.subscribe();
             let _ = over.wait_for(|o| *o).await;
         }

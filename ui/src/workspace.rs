@@ -1,0 +1,529 @@
+//! The workspace of a project, laid out as the desktop program: workflow toolbar, project tree and
+//! references on the left, the views in the middle, photos and log below, the status bar.
+use std::collections::HashMap;
+
+use gloo_net::http::Request;
+use gloo_timers::future::TimeoutFuture;
+use leptos::html;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use serde_json::{json, Value};
+use web_sys::wasm_bindgen::JsCast;
+
+use crate::api::{fetch, italian, refusal, t, Command, Job, Marker, Project};
+use crate::photo::{PhotoView, Tool};
+use crate::Icon;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Model,
+    Plan,
+    Photo,
+}
+
+/// The steps of the toolbar, in the order of the work: command, icon, stage colour; "" separates.
+const STEPS: [(&str, &str, &str); 11] = [
+    ("detect", "markers", "violet"),
+    ("align", "align", "teal"),
+    ("optimize", "optimize", "teal"),
+    ("georef", "georef", "indigo"),
+    ("", "", ""),
+    ("dense", "dense", "green"),
+    ("mesh", "mesh", "orange"),
+    ("texture", "texture", "pink"),
+    ("", "", ""),
+    ("dem", "dem", "brown"),
+    ("ortho", "ortho", "amber"),
+];
+
+/// What a step still needs, in words; None when it can start.
+fn missing(id: &str, p: &Project) -> Option<&'static str> {
+    let has = |name: &str| p.status.products.iter().any(|n| n == name);
+    let aligned = p.status.cameras.iter().any(|c| c.aligned);
+    let need = |ok: bool, what: &'static str| (!ok).then_some(what);
+    match id {
+        "detect" => need(!p.status.cameras.is_empty(), t("servono le foto", "add photos first")),
+        "align" => need(p.status.cameras.len() > 1, t("servono almeno due foto", "add at least two photos")),
+        "georef" => need(!p.status.markers.is_empty(), t("servono marker con coordinate o una barra di scala", "add markers with coordinates or a scale bar")),
+        "optimize" | "dense" => need(aligned, t("prima allinea le foto", "align the photos first")),
+        "mesh" | "dem" => need(has("point_cloud"), t("prima costruisci la nuvola densa", "build the dense cloud first")),
+        "texture" => need(has("model"), t("prima costruisci il modello", "build the model first")),
+        "ortho" => need(has("dem"), t("prima costruisci il DEM", "build the DEM first")),
+        _ => None,
+    }
+}
+
+fn product(name: &str) -> (&'static str, &'static str, String) {
+    let (icon, colour, it, en) = match name {
+        "tie_points" => ("align", "teal", "Punti di legame", "Tie points"),
+        "point_cloud" => ("dense", "green", "Nuvola densa", "Dense cloud"),
+        "model" => ("mesh", "orange", "Modello 3D", "3D model"),
+        "model_textured" => ("texture", "pink", "Modello con texture", "Textured model"),
+        "dem" => ("dem", "brown", "DEM", "DEM"),
+        "orthomosaic" => ("ortho", "amber", "Ortofoto", "Orthomosaic"),
+        _ => return ("chunk", "slate", name.to_string()),
+    };
+    (icon, colour, t(it, en).to_string())
+}
+
+#[component]
+pub fn Workspace(slug: String) -> impl IntoView {
+    let project = RwSignal::new(None::<Project>);
+    let commands = RwSignal::new(Vec::<Command>::new());
+    let job = RwSignal::new(Job::default());
+    let note = RwSignal::new(String::new());
+    let dialog = RwSignal::new(None::<Command>);
+    let tab = RwSignal::new(Tab::Model);
+    let camera = RwSignal::new(None::<u64>);
+    let tool = RwSignal::new(Tool::Pan);
+    let references = RwSignal::new(false);
+    let show_log = RwSignal::new(false);
+    let upload = NodeRef::<html::Input>::new();
+    let base = StoredValue::new(format!("/app/api/p/{slug}"));
+    let slug = StoredValue::new(slug);
+
+    let reload = move || {
+        spawn_local(async move {
+            match fetch::<Project>(&base.get_value()).await {
+                Ok(p) => {
+                    job.set(p.job.clone());
+                    if camera.get_untracked().is_none() {
+                        camera.set(p.status.cameras.first().map(|c| c.key));
+                        if p.view == 0 && !p.status.cameras.is_empty() {
+                            tab.set(Tab::Photo);
+                        }
+                    }
+                    project.set(Some(p));
+                }
+                Err(e) => note.set(e),
+            }
+        })
+    };
+    reload();
+    spawn_local(async move {
+        if let Ok(found) = fetch("/app/api/commands").await {
+            commands.set(found);
+        }
+    });
+    let alive = StoredValue::new(true);
+    spawn_local(async move {
+        loop {
+            TimeoutFuture::new(700).await;
+            if alive.try_get_value().is_none() {
+                break;
+            }
+            if job.get_untracked().running {
+                if let Ok(now) = fetch::<Job>(&format!("{}/job", base.get_value())).await {
+                    let over = !now.running;
+                    job.set(now);
+                    if over {
+                        reload();
+                    }
+                }
+            }
+        }
+    });
+
+    let started = move |command: String, result: Result<gloo_net::http::Response, gloo_net::Error>| match result {
+        Ok(r) if r.ok() => {
+            note.set(String::new());
+            job.set(Job { running: true, command, ..Job::default() });
+        }
+        Ok(r) => note.set(refusal(r.status())),
+        Err(e) => note.set(e.to_string()),
+    };
+    // every change of the project is a command of the engine, a step or an edit by hand
+    let run = move |id: &'static str, params: Value| {
+        spawn_local(async move {
+            match Request::post(&format!("{}/run/{id}", base.get_value())).json(&params) {
+                Ok(request) => started(id.to_string(), request.send().await),
+                Err(e) => note.set(e.to_string()),
+            }
+        });
+    };
+    let start = move |id: String, params: Value| {
+        spawn_local(async move {
+            match Request::post(&format!("{}/run/{id}", base.get_value())).json(&params) {
+                Ok(request) => started(id.clone(), request.send().await),
+                Err(e) => note.set(e.to_string()),
+            }
+        });
+    };
+
+    let send_photos = move |event: web_sys::Event| {
+        let Some(input) = event.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
+        let (Some(files), Ok(form)) = (input.files(), web_sys::FormData::new()) else { return };
+        for k in 0..files.length() {
+            if let Some(file) = files.get(k) {
+                let _ = form.append_with_blob_and_filename("photos", &file, &file.name());
+            }
+        }
+        job.set(Job { running: true, command: "upload".into(), ..Job::default() });
+        spawn_local(async move {
+            let result = match Request::post(&format!("{}/photos", base.get_value())).body(form) {
+                Ok(request) => request.send().await,
+                Err(e) => Err(e),
+            };
+            if !matches!(&result, Ok(r) if r.ok()) {
+                job.set(Job::default());
+            }
+            started("add".into(), result);
+            input.set_value("");
+        });
+    };
+
+    let editor = Memo::new(move |_| project.with(|p| p.as_ref().is_some_and(|p| p.role == "editor")));
+    let running = Memo::new(move |_| job.with(|j| j.running));
+    let markers = Signal::derive(move || project.with(|p| p.as_ref().map(|p| p.status.markers.clone()).unwrap_or_default()));
+    let cameras = Memo::new(move |_| {
+        project.with(|p| p.as_ref().map(|p| p.status.cameras.iter().map(|c| (c.key, c.label.clone(), c.aligned)).collect::<Vec<_>>()).unwrap_or_default())
+    });
+    let view_version = Memo::new(move |_| project.with(|p| p.as_ref().map_or(0, |p| p.view)));
+    let name_of = move |id: &str| match id {
+        "upload" => t("Carico le foto", "Uploading the photos").to_string(),
+        "add" => t("Leggo le foto", "Reading the photos").to_string(),
+        "" => String::new(),
+        _ if id.starts_with("marker") || id == "scalebar" || id == "import_reference" => t("Salvo", "Saving").to_string(),
+        _ => commands.get().iter().find(|c| c.id == id).map(|c| if italian() { c.it.clone() } else { c.en.clone() }).unwrap_or_else(|| id.to_string()),
+    };
+
+    let place = Callback::new(move |(x, y): (f64, f64)| {
+        if running.get_untracked() {
+            note.set(refusal(409));
+            return;
+        }
+        let Some(cam) = camera.get_untracked() else { return };
+        match tool.get_untracked() {
+            Tool::New => {
+                let used: Vec<String> = markers.get_untracked().iter().map(|m| m.label.clone()).collect();
+                let label = (1..).map(|n| format!("M{n}")).find(|l| !used.contains(l)).unwrap_or_default();
+                run("marker_add", json!({"label": label, "camera": cam, "x": x, "y": y}));
+                tool.set(Tool::Pan);
+            }
+            Tool::Place(marker) => run("marker_place", json!({"marker": marker, "camera": cam, "x": x, "y": y})),
+            Tool::Pan => {}
+        }
+    });
+
+    let toolbar = move || {
+        let p = project.get();
+        STEPS.iter().map(|(id, icon, colour)| {
+            if id.is_empty() {
+                return view! { <hr/> }.into_any();
+            }
+            let command = commands.get().into_iter().find(|c| c.id == *id);
+            let label = command.as_ref().map(|c| if italian() { c.it.clone() } else { c.en.clone() }).unwrap_or_default();
+            let lack = p.as_ref().and_then(|p| missing(id, p));
+            let title = lack.map_or(label.clone(), |w| format!("{label}: {w}"));
+            view! {
+                <button id=format!("run-{id}") title=title aria-label=label.clone()
+                    disabled=move || running.get() || lack.is_some() || !editor.get()
+                    on:click=move |_| dialog.set(command.clone())>
+                    <Icon name=icon colour=colour/>
+                    {(*id == "align" || *id == "dense").then(|| label.clone())}
+                </button>
+            }.into_any()
+        }).collect_view()
+    };
+
+    let tree = move || {
+        let Some(p) = project.get() else { return ().into_any() };
+        let aligned = p.status.cameras.iter().filter(|c| c.aligned).count();
+        let photos = format!("{} ({}/{} {})", t("Foto", "Photos"), aligned, p.status.cameras.len(), t("allineate", "aligned"));
+        let can = p.role == "editor";
+        view! {
+            <div class="tree">
+                <details open>
+                    <summary><span class="chev"><Icon name="chevron"/></span><Icon name="chunk" colour="slate"/>"Chunk 1"</summary>
+                    <div class="leaf"><Icon name="photos" colour="blue"/><span class="grow">{photos}</span></div>
+                    <details>
+                        <summary><span class="chev"><Icon name="chevron"/></span><Icon name="marker" colour="indigo"/>
+                            {format!("Marker ({})", p.status.markers.len())}</summary>
+                        {p.status.markers.iter().map(|m| {
+                            let count = m.projections.len();
+                            view! { <div class="leaf"><span class="grow">{m.label.clone()}</span><span class="dim">{count} " " {t("foto", "photos")}</span></div> }
+                        }).collect_view()}
+                    </details>
+                    {p.status.products.iter().map(|name| {
+                        let (icon, colour, label) = product(name);
+                        let href = format!("{}/download/{name}", base.get_value());
+                        view! {
+                            <div class="leaf">
+                                <Icon name=icon colour=colour/><span class="grow">{label}</span>
+                                {can.then(|| view! { <a href=href download title=t("Scarica", "Download")><Icon name="download"/></a> })}
+                            </div>
+                        }
+                    }).collect_view()}
+                </details>
+            </div>
+        }.into_any()
+    };
+
+    let import = move |event: web_sys::Event| {
+        let Some(input) = event.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
+        let Some(file) = input.files().and_then(|f| f.get(0)) else { return };
+        if file.size() > 900_000.0 {
+            note.set(refusal(413));
+            return;
+        }
+        spawn_local(async move {
+            if let Some(text) = web_sys::wasm_bindgen::JsValue::from(file.text()).dyn_into::<js_sys::Promise>().ok() {
+                if let Ok(value) = wasm_bindgen_futures::JsFuture::from(text).await {
+                    if let Some(text) = value.as_string() {
+                        run("import_reference", json!({ "text": text }));
+                    }
+                }
+            }
+            input.set_value("");
+        });
+    };
+
+    let bar = RwSignal::new((None::<u64>, None::<u64>, String::new()));
+    let reference_panel = move || {
+        let all: Vec<Marker> = markers.get();
+        let locked = !editor.get() || running.get();
+        let rows = all.iter().map(|m| {
+            let key = m.key;
+            let check = m.check;
+            let typed = StoredValue::new(m.reference.map_or([String::new(), String::new(), String::new()], |r| r.map(|v| v.to_string())));
+            let save = move |check: bool| {
+                let v = typed.get_value().map(|s| s.trim().replace(',', ".").parse::<f64>().ok());
+                let empty = typed.get_value().iter().all(|s| s.trim().is_empty());
+                if v.iter().all(Option::is_some) || empty {
+                    run("marker_reference", json!({"marker": key, "x": v[0], "y": v[1], "z": v[2], "check": check}));
+                }
+            };
+            let cell = move |k: usize, label: &'static str| view! {
+                <td><input type="text" inputmode="decimal" aria-label=label disabled=locked value=typed.get_value()[k].clone()
+                    on:input=move |e| typed.update_value(|t| t[k] = event_target_value(&e))
+                    on:change=move |_| save(check)/></td>
+            };
+            view! {
+                <tr class:sel=move || tool.get() == Tool::Place(key)>
+                    <td><button title=t("Posizionalo sulle foto", "Place it on the photos") disabled=locked
+                        on:click=move |_| { tool.set(Tool::Place(key)); tab.set(Tab::Photo); }>{m.label.clone()}</button></td>
+                    {cell(0, "X")}{cell(1, "Y")}{cell(2, "Z")}
+                    <td><input type="checkbox" title=t("Punto di controllo (non usato)", "Check point (not used)") disabled=locked checked=check
+                        on:change=move |e| save(event_target_checked(&e))/></td>
+                    <td class="dim">{m.error.map(|e| format!("{e:.3}"))}</td>
+                    <td><button title=t("Elimina il marker", "Delete the marker") disabled=locked
+                        on:click=move |_| run("marker_remove", json!({"marker": key}))><Icon name="delete" colour="red"/></button></td>
+                </tr>
+            }
+        }).collect_view();
+        let options = |chosen: Option<u64>| all.iter().map(|m| view! { <option value=m.key.to_string() selected=chosen == Some(m.key)>{m.label.clone()}</option> }).collect_view();
+        let (a, b, distance) = bar.get_untracked();
+        let bars = project.get().map(|p| p.status.scalebars).unwrap_or_default();
+        view! {
+            <table>
+                <thead><tr><th>"Marker"</th><th>"X"</th><th>"Y"</th><th>"Z"</th><th title=t("Punto di controllo", "Check point")>"C"</th><th>{t("Errore m", "Error m")}</th><th></th></tr></thead>
+                <tbody>{rows}</tbody>
+            </table>
+            {all.is_empty().then(|| view! { <p class="dim">{t("Nessun marker. Rileva i target dalla barra, o aprine una foto e usa Nuovo marker.", "No marker. Detect the targets from the toolbar, or open a photo and use New marker.")}</p> })}
+            <div class="form">
+                <label class="button plain">{t("Importa coordinate (CSV: nome,x,y,z)", "Import coordinates (CSV: name,x,y,z)")}
+                    <input type="file" accept=".csv,.txt" disabled=locked on:change=import/></label>
+            </div>
+            <b>{t("Barre di scala", "Scale bars")}</b>
+            {bars.into_iter().map(|s| view! { <div>{s.a} " – " {s.b} ": " {s.distance} " m"</div> }).collect_view()}
+            <div class="form">
+                <select aria-label=t("Primo marker", "First marker") disabled=locked on:change=move |e| bar.update(|v| v.0 = event_target_value(&e).parse().ok())>
+                    <option value="">"…"</option>{options(a)}</select>
+                <select aria-label=t("Secondo marker", "Second marker") disabled=locked on:change=move |e| bar.update(|v| v.1 = event_target_value(&e).parse().ok())>
+                    <option value="">"…"</option>{options(b)}</select>
+                <input size="6" inputmode="decimal" placeholder="m" aria-label=t("Distanza in metri", "Distance in metres") value=distance disabled=locked
+                    on:input=move |e| bar.update_untracked(|v| v.2 = event_target_value(&e))/>
+                <button class="plain" disabled=locked on:click=move |_| {
+                    let (a, b, d) = bar.get_untracked();
+                    match (a, b, d.replace(',', ".").parse::<f64>()) {
+                        (Some(a), Some(b), Ok(d)) if a != b && d > 0.0 => run("scalebar", json!({"a": a, "b": b, "distance": d})),
+                        _ => note.set(t("Scegli due marker diversi e scrivi la distanza.", "Choose two different markers and give the distance.").into()),
+                    }
+                }>{t("Aggiungi", "Add")}</button>
+            </div>
+        }
+    };
+
+    let empty = |icon: &'static str, text: &'static str| view! { <div class="empty"><Icon name=icon/><p>{text}</p></div> };
+    let results = move |kind: Tab| {
+        let version = view_version.get();
+        if version == 0 {
+            return empty(
+                if kind == Tab::Model { "model" } else { "ortho" },
+                t("Qui compariranno i risultati. Aggiungi le foto, allineale, poi costruisci la nuvola densa.",
+                  "The results appear here. Add photos, align them, then build the dense cloud."),
+            ).into_any();
+        }
+        let lang = if italian() { "it" } else { "en" };
+        let view = if kind == Tab::Model { "view=3d&" } else { "" };
+        view! { <iframe title=t("Vista del rilievo", "View of the survey")
+            src=format!("/app/view/{}/?{view}lang={lang}&v={version}", slug.get_value())></iframe> }.into_any()
+    };
+
+    let photo_area = move || {
+        let Some(cam) = camera.get() else {
+            return view! { <div class="stage">{empty("photos", t("Nessuna foto: usa Aggiungi foto in alto a sinistra.", "No photo yet: use Add photos at the top left."))}</div> }.into_any();
+        };
+        let label = cameras.get().iter().find(|c| c.0 == cam).map(|c| c.1.clone()).unwrap_or_default();
+        view! {
+            <div class="photobar">
+                <b>{label}</b>
+                <span class="grow dim">{move || match tool.get() {
+                    Tool::Pan => t("Trascina per spostare, rotella per lo zoom.", "Drag to move, wheel to zoom."),
+                    Tool::New => t("Clicca sul punto del nuovo marker.", "Click where the new marker is."),
+                    Tool::Place(_) => t("Clicca dov'è il marker scelto; cambia foto e ripeti.", "Click where the chosen marker is; change photo and repeat."),
+                }}</span>
+                <button class="plain" disabled=move || !editor.get() class:on=move || tool.get() == Tool::New
+                    on:click=move |_| tool.set(Tool::New)><Icon name="add" colour="indigo"/>{t("Nuovo marker", "New marker")}</button>
+                {move || match tool.get() {
+                    Tool::Place(m) => Some(view! { <button class="plain" disabled=move || running.get()
+                        on:click=move |_| run("marker_unplace", json!({"marker": m, "camera": cam}))>{t("Togli da questa foto", "Remove from this photo")}</button> }),
+                    _ => None,
+                }}
+                <Show when=move || tool.get() != Tool::Pan>
+                    <button class="plain" on:click=move |_| tool.set(Tool::Pan)><Icon name="check" colour="green"/>{t("Fatto", "Done")}</button>
+                </Show>
+            </div>
+            <div class="stage"><PhotoView url=format!("{}/photo/{cam}", base.get_value()) camera=cam markers=markers tool=tool place=place/></div>
+        }.into_any()
+    };
+
+    let dialog_view = move || {
+        dialog.get().map(|command| {
+            let values = StoredValue::new(HashMap::<String, String>::new());
+            let title = if italian() { command.it.clone() } else { command.en.clone() };
+            let icon = STEPS.iter().find(|s| s.0 == command.id).map_or(("chunk", "slate"), |s| (s.1, s.2));
+            let fields = command.params.iter().map(|p| {
+                let name = p.name.clone();
+                let label = if italian() { p.it.clone() } else { p.en.clone() };
+                let set = move |v: String| values.update_value(|all| { all.insert(name.clone(), v); });
+                if p.kind == "choice" {
+                    let chosen = p.default.as_str().unwrap_or_default().to_string();
+                    let options = p.choices.iter().map(|c| view! { <option value=c.clone() selected=*c == chosen>{c.clone()}</option> }).collect_view();
+                    view! { <label>{label}<select on:change=move |e| set(event_target_value(&e))>{options}</select></label> }.into_any()
+                } else {
+                    view! { <label>{label}<input inputmode="decimal" placeholder=t("automatica", "automatic") on:input=move |e| set(event_target_value(&e))/></label> }.into_any()
+                }
+            }).collect_view();
+            let go = command.clone();
+            let aria = title.clone();
+            view! {
+                <div class="shade" on:click=move |e| if e.target() == e.current_target() { dialog.set(None) }>
+                    <div class="dialog" role="dialog" aria-modal="true" aria-label=aria>
+                        <h2><Icon name=icon.0 colour=icon.1/>{title}</h2>
+                        {fields}
+                        <div class="end">
+                            <button class="plain" on:click=move |_| dialog.set(None)>{t("Annulla", "Cancel")}</button>
+                            <button class="primary" id="go" on:click=move |_| {
+                                let mut params = serde_json::Map::new();
+                                for p in &go.params {
+                                    if let Some(v) = values.get_value().get(&p.name) {
+                                        if p.kind == "choice" {
+                                            params.insert(p.name.clone(), json!(v));
+                                        } else if let Ok(n) = v.replace(',', ".").parse::<f64>() {
+                                            params.insert(p.name.clone(), json!(n));
+                                        }
+                                    }
+                                }
+                                dialog.set(None);
+                                start(go.id.clone(), Value::Object(params));
+                            }>{t("Avvia", "Start")}</button>
+                        </div>
+                    </div>
+                </div>
+            }
+        })
+    };
+
+    let status_line = move || {
+        let j = job.get();
+        if !note.get().is_empty() {
+            return view! { <span class="grow bad">{note.get()}</span> }.into_any();
+        }
+        if j.running {
+            let last = j.log.last().cloned().unwrap_or_default();
+            return view! {
+                <b>{name_of(&j.command)}</b>
+                <progress max="1" value=j.fraction></progress>
+                <span>{format!("{:.0}%", j.fraction * 100.0)}</span>
+                <span class="grow dim">{last}</span>
+                <button class="plain" disabled=move || !editor.get() on:click=move |_| spawn_local(async move {
+                    let _ = Request::post(&format!("{}/cancel", base.get_value())).send().await;
+                })><Icon name="cancel" colour="red"/>{t("Annulla", "Cancel")}</button>
+            }.into_any();
+        }
+        match j.outcome.as_deref() {
+            Some("done") => view! { <span class="grow good" id="done">{name_of(&j.command)} ": " {t("fatto", "done")}</span> }.into_any(),
+            Some("cancelled") => view! { <span class="grow">{t("Annullato.", "Cancelled.")}</span> }.into_any(),
+            Some(_) => view! { <span class="grow bad" id="failed">{j.error.clone().unwrap_or_default()}</span> }.into_any(),
+            None => view! { <span class="grow dim">{t("Pronto.", "Ready.")}</span> }.into_any(),
+        }
+    };
+
+    let tab_button = move |which: Tab, label: &'static str| view! {
+        <button class:on=move || tab.get() == which on:click=move |_| tab.set(which)>{label}</button>
+    };
+
+    view! {
+        <div class="app">
+            <header class="top">
+                <a href="#" title=t("Tutti i progetti", "All projects")><Icon name="projects" colour="amber"/></a>
+                <span class="name">{move || project.with(|p| p.as_ref().map(|p| p.title.clone()))}</span>
+                <a href=format!("/p/{}", slug.get_value())>{t("Condivisione", "Sharing")}</a>
+                <a href="/account">{t("Il mio account", "My account")}</a>
+            </header>
+            <div class="tools" role="toolbar">
+                <input type="file" multiple accept=".jpg,.jpeg,.png,.tif,.tiff,.dng" node_ref=upload style="display:none" on:change=send_photos/>
+                <button title=t("Aggiungi foto", "Add photos") disabled=move || running.get() || !editor.get()
+                    on:click=move |_| if let Some(i) = upload.get() { i.click() }>
+                    <Icon name="photos" colour="blue"/>{t("Aggiungi foto", "Add photos")}
+                </button>
+                <hr/>
+                {toolbar}
+            </div>
+            <aside class="left">
+                <div class="tabs">
+                    <button class:on=move || !references.get() on:click=move |_| references.set(false)>{t("Area di lavoro", "Workspace")}</button>
+                    <button class:on=move || references.get() on:click=move |_| references.set(true)>{t("Riferimenti", "Reference")}</button>
+                </div>
+                <div class="scroll">{move || if references.get() { reference_panel().into_any() } else { tree().into_any() }}</div>
+            </aside>
+            <main class="view">
+                <div class="tabs">
+                    {tab_button(Tab::Model, t("Modello", "Model"))}
+                    {tab_button(Tab::Plan, t("Ortofoto / DEM", "Orthomosaic / DEM"))}
+                    {tab_button(Tab::Photo, t("Foto", "Photo"))}
+                </div>
+                {move || match tab.get() {
+                    Tab::Photo => photo_area().into_any(),
+                    other => view! { <div class="stage">{move || results(other)}</div> }.into_any(),
+                }}
+            </main>
+            <section class="dock">
+                <div class="tabs">
+                    <button class:on=move || !show_log.get() on:click=move |_| show_log.set(false)>{t("Foto", "Photos")}</button>
+                    <button class:on=move || show_log.get() on:click=move |_| show_log.set(true)>{t("Registro", "Log")}</button>
+                </div>
+                <div class="strip" style:display=move || if show_log.get() { "none" } else { "flex" }>
+                    <For each=move || cameras.get() key=|c| (c.0, c.2) let:item>
+                        {
+                            let (key, label, aligned) = item;
+                            view! {
+                                <button class="thumb" class:on=move || camera.get() == Some(key) title=label.clone()
+                                    on:click=move |_| { camera.set(Some(key)); tab.set(Tab::Photo); }>
+                                    <img src=format!("{}/thumb/{key}", base.get_value()) alt="" loading="lazy"/>
+                                    <span>{label.clone()}{aligned.then(|| view! { <span class="good">"✓"</span> })}</span>
+                                </button>
+                            }
+                        }
+                    </For>
+                </div>
+                <div class="scroll" style:display=move || if show_log.get() { "block" } else { "none" }>
+                    <pre>{move || job.with(|j| j.log.join("\n"))}</pre>
+                </div>
+            </section>
+            <footer class="status" aria-live="polite">{status_line}</footer>
+            {dialog_view}
+        </div>
+    }
+}

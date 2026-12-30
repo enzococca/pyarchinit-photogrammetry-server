@@ -180,3 +180,18 @@ async fn photos_and_the_views_of_the_results_are_for_members() {
     // what was computed is not the site someone published by hand
     assert_eq!(s.get("vera", "/p/tell/site/").await.0, StatusCode::NOT_FOUND);
 }
+
+fn part(name: &str, content: &str) -> Vec<u8> {
+    format!("--B\r\nContent-Disposition: form-data; name=\"photos\"; filename=\"{name}\"\r\n\r\n{content}\r\n--B--\r\n").into_bytes()
+}
+
+#[tokio::test]
+async fn photos_of_the_same_name_are_both_kept_and_a_retry_is_read() {
+    let s = server();
+    let send = |body| s.send("edi", "POST", "/app/api/p/tell/photos", "multipart/form-data; boundary=B", body, ORIGIN);
+    for (content, expected) in [("one", 1), ("two", 2), ("two", 2)] {
+        assert_eq!(send(part("IMG.jpg", content)).await.0, StatusCode::ACCEPTED, "{content}");
+        assert_eq!(s.finished("tell").await["outcome"], "done");
+        assert_eq!(std::fs::read_dir(s.dir.path().join("work/tell/photos")).unwrap().count(), expected);
+    }
+}

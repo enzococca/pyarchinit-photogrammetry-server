@@ -19,6 +19,7 @@ elif sys.argv[1] == "status":
     cameras = [{"key": k, "file": f.name} for k, f in enumerate(sorted(photos.glob("*")))] if photos.exists() else []
     say({"photos": len(cameras), "aligned": 0, "products": list(files), "files": files, "cameras": cameras})
 elif sys.argv[1] == "add":
+    sys.stdin.readline()
     say({"type": "done", "result": {"photos": len(list(Path(sys.argv[3]).iterdir()))}})
 else:
     command = sys.argv[3]

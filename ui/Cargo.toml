@@ -12,10 +12,12 @@ authors = ["Enzo Cocca <enzo.ccc@gmail.com>"]
 leptos = { version = "0.8", features = ["csr"] }
 gloo-net = { version = "0.6", default-features = false, features = ["http", "json"] }
 gloo-timers = { version = "0.3", features = ["futures"] }
-web-sys = { version = "0.3", features = ["FormData", "FileList", "File", "Blob", "HtmlInputElement", "HtmlSelectElement", "Window", "Location", "Navigator"] }
+web-sys = { version = "0.3", features = ["FormData", "FileList", "File", "Blob", "HtmlInputElement", "HtmlSelectElement", "Window", "HtmlImageElement", "Element", "DomRect", "MouseEvent", "WheelEvent", "PointerEvent", "HtmlElement", "Location", "Navigator"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 console_error_panic_hook = "0.1"
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
 
 [profile.release]
 opt-level = "z"

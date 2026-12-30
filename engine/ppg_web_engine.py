@@ -229,6 +229,29 @@ def status(path: Path, doc=None) -> dict:
                           for s in chunk.scalebars]}
 
 
+def add(chunk, folder: Path, progress) -> None:
+    """The photos of ``folder`` not in the chunk yet. One that cannot be read is removed, so that it does not
+    stop the others now and every time after, and named in the log."""
+    from PIL import Image
+
+    known = {Path(c.path).name for c in chunk.cameras}
+    fine = []
+    files = sorted(f for f in folder.iterdir() if f.is_file() and not f.name.startswith(".") and f.name not in known)
+    for k, photo in enumerate(files):
+        progress(0.3 * k / len(files), "")
+        if photo.suffix.lower() in (".jpg", ".jpeg", ".png", ".tif", ".tiff"):
+            try:
+                with Image.open(photo) as image:
+                    image.verify()
+            except Exception:
+                photo.unlink()
+                progress(0.3 * k / len(files), f"left out, not a readable picture: {photo.name}")
+                continue
+        fine.append(photo)
+    if fine:
+        chunk.add_photos(fine, progress=progress.sub(0.3, 0.7))
+
+
 def thumbnails(chunk, folder: Path) -> None:
     base = folder.parent  # the project's: photo paths are relative to it
     """A small picture per photo (``<key>.jpg``), for the strip; made once."""
@@ -249,7 +272,7 @@ def thumbnails(chunk, folder: Path) -> None:
 
 def site(doc, folder: Path, title: str | None = None) -> None:
     """The views of the project, rebuilt beside the ones shown and then put in their place."""
-    new, old = folder.with_name(folder.name + ".new"), folder.with_name(folder.name + ".old")
+    new, old = folder.with_name(f".{folder.name}.new"), folder.with_name(f".{folder.name}.old")
     for leftover in (new, old):
         shutil.rmtree(leftover, ignore_errors=True)
     made = [doc.chunk.product_path(n) for n in ("point_cloud", "model", "dem", "orthomosaic")]
@@ -259,6 +282,10 @@ def site(doc, folder: Path, title: str | None = None) -> None:
 
     # until there is a model to look at, the cloud itself
     doc.export_site(new, title=title, products=DEFAULT_PRODUCTS if doc.chunk.product_path("model") else (*DEFAULT_PRODUCTS, "cloud"))
+    page = new / "index.html"
+    # shown inside the application, which has its own tabs and title
+    page.write_text(page.read_text(encoding="utf-8").replace("</head>", "<style>body>header{display:none!important}</style></head>"),
+                    encoding="utf-8")
     if folder.exists():
         folder.rename(old)
     new.rename(folder)
@@ -302,7 +329,7 @@ def main(argv) -> int:
             say({"type": "progress", "fraction": round(fraction, 4), "message": message})
 
     progress = Progress(report)
-    if action == "run":
+    if action in ("run", "add"):
         def listen():
             for line in sys.stdin:
                 if line.strip() == "cancel":
@@ -316,7 +343,7 @@ def main(argv) -> int:
         if action == "add":
             if not path.exists():
                 doc.save(path)
-            chunk.add_photos([argv[2]], progress=progress)
+            add(chunk, Path(argv[2]), progress)
             doc.save(path)
             thumbnails(chunk, path.parent / "thumbs")
             say({"type": "done", "result": {"photos": len(chunk.cameras)}})
@@ -324,7 +351,7 @@ def main(argv) -> int:
         command[1](chunk, values_of, progress)
         progress.check()
         doc.save(path)
-        if "--site" in argv:
+        if "--site" in argv and argv[2] not in {e[0] for e in EDITS}:
             title = argv[argv.index("--title") + 1] if "--title" in argv else None
             site(doc, Path(argv[argv.index("--site") + 1]), title)
         say({"type": "done", "result": status(path, doc)})
@@ -334,7 +361,9 @@ def main(argv) -> int:
         return 3
     except Exception as error:  # whatever went wrong is told to the person who asked for the step
         traceback.print_exc()
-        say({"type": "error", "message": str(error) or type(error).__name__})
+        # not where the server keeps its files
+        text = str(error).replace(str(path.parent.resolve()), "").replace(str(path.parent), "")
+        say({"type": "error", "message": text or type(error).__name__})
         return 2
 
 
