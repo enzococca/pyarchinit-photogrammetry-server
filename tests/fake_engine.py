@@ -9,7 +9,16 @@ def say(message):
     print(json.dumps(message), flush=True)
 
 
-if sys.argv[1] == "plugins":
+if sys.argv[1] == "import-db":
+    project, upload = Path(sys.argv[2]), Path(sys.argv[3])
+    good = upload.read_bytes().endswith(b"rest")
+    if good:
+        target = project.parent / "pyarchinit/pyarchinit_DB_folder"
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "project.sqlite").write_bytes(upload.read_bytes())
+    say({"ok": good, "message": "" if good else "not a PyArchInit database"})
+    sys.exit(0 if good else 2)
+elif sys.argv[1] == "plugins":
     say([{"name": "demo", "help": "a plugin"}])
 elif sys.argv[1] in ("plugin", "ask"):
     sys.stdin.readline()

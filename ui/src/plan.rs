@@ -27,6 +27,7 @@ pub fn PlanView(
     let unit = StoredValue::new(("1".to_string(), String::new(), "US".to_string()));
 
     let start = move |what: Drawing| {
+        unit.set_value(("1".to_string(), String::new(), "US".to_string())); // as the fields show
         points.set(Vec::new());
         drawing.set(what);
     };

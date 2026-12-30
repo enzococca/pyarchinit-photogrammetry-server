@@ -92,10 +92,31 @@ pub struct PyArchInit {
     #[serde(default)]
     pub site: String,
     #[serde(default)]
-    pub units: Vec<std::collections::HashMap<String, String>>,
+    pub units: Vec<Unit>,
     #[serde(default)]
     pub polygons: Vec<Polygon>,
     pub error: Option<String>,
+}
+
+impl PyArchInit {
+    /// The relations of the form with these fields.
+    pub fn relations(&self, fields: &std::collections::HashMap<String, String>) -> Vec<(String, String)> {
+        self.units.iter().find(|u| &u.fields == fields).map(|u| u.relations.clone()).unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Unit {
+    #[serde(default)]
+    pub relations: Vec<(String, String)>,
+    #[serde(flatten)]
+    pub fields: std::collections::HashMap<String, String>,
+}
+
+impl Unit {
+    pub fn get(&self, name: &str) -> Option<&String> {
+        self.fields.get(name)
+    }
 }
 
 #[derive(Clone, Deserialize)]

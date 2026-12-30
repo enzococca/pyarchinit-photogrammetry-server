@@ -191,10 +191,10 @@ def test_us_forms_relations_and_polygons_in_pyarchinit(project, tmp_path):
     assert status["pyarchinit"]["site"] == "Saggio di prova" and status["pyarchinit"]["units"] == []
     step(ppg, "pa_us", area="1", us="1", tipo="US", d_stratigrafica="Strato di crollo")
     step(ppg, "pa_us", area="1", us="2", tipo="US")
-    step(ppg, "pa_relation", area="1", us="1", relation="Copre", other="2")
+    step(ppg, "pa_relation", area="1", us="1", tipo="US", relation="Copre", other="2")
     square = [[x - 0.3, y - 0.3], [x + 0.3, y - 0.3], [x + 0.3, y + 0.3], [x - 0.3, y + 0.3]]
     pa = step(ppg, "pa_draw", area="1", us="1", tipo="US", points=square)["pyarchinit"]
-    assert [u["us"] for u in pa["units"]] == ["1", "2"] and "Copre" in pa["units"][0]["rapporti"]
+    assert [u["us"] for u in pa["units"]] == ["1", "2"] and pa["units"][0]["relations"] == [["Copre", "2"]]
     assert pa["units"][0]["d_stratigrafica"] == "Strato di crollo"
     (polygon,) = pa["polygons"]
     assert abs(min(p[0] for p in polygon["points"]) - (x - 0.3)) < 0.001
@@ -221,3 +221,83 @@ def test_a_question_to_the_assistant_answers_or_says_why_not(project):
     assert code == 0 or lines[-1]["message"]
     code, lines = run("ask", project / "p.ppg", "local", stdin='{"question": "", "language": "it"}\n')
     assert code == 2
+
+
+def fresh(project, tmp_path):
+    import shutil
+
+    shutil.copytree(project, tmp_path / "w")
+    ppg = tmp_path / "w" / "p.ppg"
+    plan = step(ppg, "chunk_select", chunk=run("status", ppg)[1][0]["chunks"][0]["key"])["plan"]
+    a, _, c, _, e, f = plan["transform"]
+    x, y = c + a * plan["width"] / 2, f + e * plan["height"] / 2
+    return ppg, [[x - 0.3, y - 0.3], [x + 0.3, y - 0.3], [x + 0.3, y + 0.3]]
+
+
+def test_an_uploaded_database_is_copied_row_by_row_never_opened_as_it_is(project, tmp_path):
+    import sqlite3
+
+    ppg, triangle = fresh(project, tmp_path)
+    step(ppg, "pa_create", site="Sant'Angelo")
+    step(ppg, "pa_draw", area="1", us="1", tipo="US", points=triangle)
+    step(ppg, "pa_us", area="1", us="2", tipo="US", descrizione="riga")
+    status = step(ppg, "pa_relation", area="1", us="1", tipo="US", relation="Copre", other="2")
+    assert status["pyarchinit"]["units"][0]["relations"] == [["Copre", "2"]]
+    good = ppg.parent / "pyarchinit" / "pyarchinit_DB_folder" / "project.sqlite"
+    upload = tmp_path / "upload.sqlite"
+    good.rename(upload)
+    code, lines = run("import-db", ppg, upload)
+    assert code == 0, lines
+    pa = run("status", ppg)[1][0]["pyarchinit"]
+    assert [u["us"] for u in pa["units"]] == ["1", "2"] and pa["units"][0]["relations"] == [["Copre", "2"]]
+    with sqlite3.connect(good) as db:
+        assert db.execute("SELECT count(*) FROM pyunitastratigrafiche").fetchone() == (1,)
+    # the file declares a real reference system, the chunk has none: its coordinates cannot be laid on it
+    assert pa["polygons"] == []
+    assert run("run", ppg, "pa_draw", stdin=json.dumps({"area": "1", "us": "1", "tipo": "US", "points": triangle}) + "\n")[0] == 2
+    # a view or a virtual table in place of a table is not copied, whatever it would read
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOP SECRET")
+    for trick in ("CREATE VIEW us_table AS WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r) SELECT n FROM r",
+                  f"CREATE TABLE x(a); CREATE VIEW us_table AS SELECT load_extension('{secret}') AS us"):
+        good.unlink(missing_ok=True)
+        bad = tmp_path / "bad.sqlite"
+        bad.unlink(missing_ok=True)
+        with sqlite3.connect(bad) as db:
+            db.executescript(trick)
+        code, lines = run("import-db", ppg, bad)
+        assert code == 2 and not good.exists(), lines
+
+
+def test_units_are_not_drawn_on_a_plan_of_another_frame(project, tmp_path):
+    ppg, triangle = fresh(project, tmp_path)
+    step(ppg, "pa_create", site="S")
+    status = step(ppg, "import_reference", text="# EPSG:32633\nname,x,y,z\nP1,500000,4600000,1\n")
+    for marker in status["markers"]:
+        if marker["label"] == "P1":
+            step(ppg, "marker_remove", marker=marker["key"])
+    status = run("status", ppg)[1][0]
+    code, lines = run("run", ppg, "pa_draw", stdin=json.dumps(
+        {"area": "1", "us": "1", "tipo": "US", "points": triangle}) + "\n")
+    assert code == 2 and "DEM" in lines[-1]["message"], lines[-1]
+
+
+def test_publishing_twice_and_chunks_keep_their_own_files(project, tmp_path):
+    ppg, _ = fresh(project, tmp_path)
+    step(ppg, "pa_create", site="S")
+    dem = (ppg.parent / "p.ppg.files").rglob("dem.tif").__next__()
+    before = dem.read_bytes()
+    for what in ("dem", "dem", "orthomosaic"):
+        step(ppg, "pa_publish", what=what, name="dem")
+    assert dem.read_bytes() == before
+    with pytest.raises(AssertionError):
+        step(ppg, "pa_create", site="..\\..\\x")
+    status = step(ppg, "chunk_add", label="B")
+    assert status["plan"] is None and not (ppg.parent / "plan.png").exists()
+    key = status["chunks"][1]["key"]
+    code, lines = run("run", ppg, "marker_add", stdin=json.dumps(
+        {"label": "M", "camera": 0, "x": 1, "y": 1, "chunk": status["chunks"][0]["key"]}) + "\n")
+    assert code == 2 and "chunk" in lines[-1]["message"]
+    step(ppg, "chunk_remove", chunk=status["chunks"][0]["key"])
+    assert not list((ppg.parent / "thumbs").glob(f"{status['chunks'][0]['key']}_*"))
+    assert not list((ppg.parent / "photos").glob("*.jpg")) if (ppg.parent / "photos").exists() else True

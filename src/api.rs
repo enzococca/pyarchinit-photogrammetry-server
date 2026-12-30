@@ -42,7 +42,7 @@ pub(crate) fn routes() -> Router<Arc<App>> {
         .route("/app/api/plugins", get(plugins))
         .route("/app/api/p/{slug}/plugin", post(plugin))
         .route("/app/api/p/{slug}/ask", post(ask))
-        .route("/app/api/p/{slug}/database", get(database).put(put_database).layer(DefaultBodyLimit::max(MAX_DATABASE)))
+        .route("/app/api/p/{slug}/database", get(database).put(put_database).layer(DefaultBodyLimit::disable()))
         .route("/app/view/{slug}/", get(crate::web::view_file))
         .route("/app/view/{slug}/{*path}", get(crate::web::view_file))
 }
@@ -275,7 +275,7 @@ async fn send(path: PathBuf) -> Answer<Response> {
     let inner = Request::new(Body::empty());
     let response = ServeFile::new(path).oneshot(inner).await.into_response();
     if response.status().is_success() {
-        Ok(([(header::CACHE_CONTROL, "private, max-age=3600")], response).into_response())
+        Ok(([(header::CACHE_CONTROL, "private, no-cache")], response).into_response())
     } else {
         Err(StatusCode::NOT_FOUND)
     }
@@ -330,27 +330,46 @@ async fn document(State(app): Shared, Path((slug, name)): Path<(String, String)>
 
 async fn database(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap) -> Answer<Response> {
     editor(&app, &headers, &slug)?;
+    if app.jobs.busy(&slug) {
+        return Err(StatusCode::CONFLICT); // it may be half written
+    }
     let response = send(app.work_dir(&slug).join(DATABASE)).await?;
-    Ok(attachment(response, "pyarchinit.sqlite"))
+    Ok(([(header::CACHE_CONTROL, "no-store")], attachment(response, "pyarchinit.sqlite")).into_response())
 }
 
-/// An existing PyArchInit SQLite database for a project that has none.
-async fn put_database(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap, body: axum::body::Bytes) -> Answer<StatusCode> {
+/// An existing PyArchInit SQLite database for a project that has none. Who may is checked before the body is
+/// read, which goes to a file; the engine then copies its rows into a database of ours.
+async fn put_database(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap, request: Request) -> Answer<StatusCode> {
     editor(&app, &headers, &slug)?;
-    if !body.starts_with(b"SQLite format 3\0") {
+    let full = |_| StatusCode::INSUFFICIENT_STORAGE;
+    let folder = app.work_dir(&slug);
+    std::fs::create_dir_all(&folder).map_err(full)?;
+    let part = tempfile::Builder::new().prefix(".database-").tempfile_in(&folder).map_err(full)?;
+    let mut out = tokio::fs::File::from_std(part.reopen().map_err(full)?);
+    let mut body = request.into_body().into_data_stream();
+    let mut size = 0usize;
+    while let Some(chunk) = std::future::poll_fn(|cx| futures_core::Stream::poll_next(std::pin::Pin::new(&mut body), cx)).await {
+        let chunk = chunk.map_err(|_| StatusCode::BAD_REQUEST)?;
+        size += chunk.len();
+        if size > MAX_DATABASE {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        out.write_all(&chunk).await.map_err(full)?;
+    }
+    out.flush().await.map_err(full)?;
+    let mut magic = [0u8; 16];
+    std::io::Read::read_exact(&mut part.reopen().map_err(full)?, &mut magic).map_err(|_| StatusCode::BAD_REQUEST)?;
+    if &magic != b"SQLite format 3\0" {
         return Err(StatusCode::BAD_REQUEST);
     }
     let _files = app.sites.lock().await;
     editor(&app, &headers, &slug)?;
-    let target = app.work_dir(&slug).join(DATABASE);
-    if target.exists() || app.jobs.busy(&slug) {
+    if folder.join(DATABASE).exists() || app.jobs.busy(&slug) {
         return Err(StatusCode::CONFLICT);
     }
-    let full = |_| StatusCode::INSUFFICIENT_STORAGE;
-    std::fs::create_dir_all(target.parent().ok_or(StatusCode::INTERNAL_SERVER_ERROR)?).map_err(full)?;
-    std::fs::write(&target, &body).map_err(full)?;
+    let imported = app.jobs.import_database(file(&app, &slug), part.path().to_path_buf()).await;
     app.jobs.changed(&slug);
-    Ok(StatusCode::NO_CONTENT)
+    imported.then_some(StatusCode::NO_CONTENT).ok_or(StatusCode::BAD_REQUEST)
 }
 
 /// Off unless the server was started with it, and for administrators: to the others it does not exist.

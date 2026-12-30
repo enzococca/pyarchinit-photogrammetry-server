@@ -97,7 +97,9 @@ pub fn Workspace(slug: String) -> impl IntoView {
             match fetch::<Project>(&base.get_value()).await {
                 Ok(p) => {
                     job.set(p.job.clone());
-                    if camera.get_untracked().is_none() {
+                    let gone = camera.get_untracked().is_none_or(|k| !p.status.cameras.iter().any(|c| c.key == k));
+                    if gone {
+                        tool.set(Tool::Pan);
                         camera.set(p.status.cameras.first().map(|c| c.key));
                         if p.view == 0 && !p.status.cameras.is_empty() {
                             tab.set(Tab::Photo);
@@ -164,7 +166,12 @@ pub fn Workspace(slug: String) -> impl IntoView {
         Err(e) => note.set(e.to_string()),
     };
     // every change of the project is a command of the engine, a step or an edit by hand
-    let run = move |id: &'static str, params: Value| {
+    let run = move |id: &'static str, mut params: Value| {
+        const ON_CHUNK: [&str; 8] = ["marker_add", "marker_place", "marker_unplace", "marker_reference", "marker_remove", "scalebar", "section", "pa_draw"];
+        let active = project.with_untracked(|p| p.as_ref().and_then(|p| p.status.chunks.iter().find(|c| c.active).map(|c| c.key)));
+        if let (true, Some(chunk), Some(map)) = (ON_CHUNK.contains(&id), active, params.as_object_mut()) {
+            map.insert("chunk".into(), json!(chunk));
+        }
         spawn_local(async move {
             match Request::post(&format!("{}/run/{id}", base.get_value())).json(&params) {
                 Ok(request) => started(id.to_string(), request.send().await),
@@ -471,7 +478,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
                     <button class="plain" on:click=move |_| tool.set(Tool::Pan)><Icon name="check" colour="green"/>{t("Fatto", "Done")}</button>
                 </Show>
             </div>
-            <div class="stage"><Canvas url=format!("{}/photo/{cam}", base.get_value()) placing=Signal::derive(move || tool.get() != Tool::Pan) place=place overlay=markers_over(cam, markers, tool)/></div>
+            <div class="stage"><Canvas url=format!("{}/photo/{cam}?of={}", base.get_value(), cameras.get().iter().find(|c| c.0 == cam).map(|c| c.3.clone()).unwrap_or_default()) placing=Signal::derive(move || tool.get() != Tool::Pan) place=place overlay=markers_over(cam, markers, tool)/></div>
         }.into_any()
     };
 
@@ -491,7 +498,8 @@ pub fn Workspace(slug: String) -> impl IntoView {
         None => view! { <div class="stage">{empty("ortho", t("Per disegnare serve un DEM o un'ortofoto.", "A DEM or an orthomosaic is needed to draw on."))}</div> }.into_any(),
     };
 
-    let centre = Memo::new(move |_| (tab.get(), camera.get(), plan.get()));
+    let shown = Memo::new(move |_| camera.get().and_then(|k| cameras.get().into_iter().find(|c| c.0 == k).map(|c| c.3)));
+    let centre = Memo::new(move |_| (tab.get(), camera.get(), plan.get(), shown.get()));
 
     let outside = move |route: &'static str, body: Value| {
         spawn_local(async move {

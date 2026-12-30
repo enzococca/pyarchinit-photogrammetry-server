@@ -222,6 +222,7 @@ async fn documents_the_plan_and_the_database() {
     assert_eq!(put("vera", sqlite, ORIGIN).await.0, StatusCode::FORBIDDEN);
     assert_eq!(put("edi", sqlite, "").await.0, StatusCode::FORBIDDEN);
     assert_eq!(put("edi", b"something else", ORIGIN).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(put("edi", b"SQLite format 3\0other", ORIGIN).await.0, StatusCode::BAD_REQUEST, "refused by the engine");
     assert_eq!(put("edi", sqlite, ORIGIN).await.0, StatusCode::NO_CONTENT);
     assert_eq!(put("edi", sqlite, ORIGIN).await.0, StatusCode::CONFLICT, "a database in use is not replaced");
     assert_eq!(s.get("edi", "/app/api/p/tell/database").await.0, StatusCode::OK);

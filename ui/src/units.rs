@@ -72,19 +72,25 @@ pub fn Units(
         let Some((area, us, tipo)) = chosen.get() else { return None };
         let record: HashMap<String, String> = all.units.iter()
             .find(|u| u.get("us") == Some(&us) && u.get("area") == Some(&area) && u.get("unita_tipo") == Some(&tipo))
-            .cloned()?;
+            .map(|u| u.fields.clone())?;
         let typed = StoredValue::new(HashMap::<&'static str, String>::new());
         let fields = FIELDS.iter().map(|(name, it, en)| {
             let value = record.get(*name).cloned().unwrap_or_default();
             let name = *name;
+            let set = move |v: String| typed.update_value(|m| { m.insert(name, v); });
+            let long = matches!(name, "descrizione" | "interpretazione");
             view! {
                 <label class="field wide">{t(it, en)}
-                    <input type="text" disabled=locked value=value on:input=move |e| typed.update_value(|m| { m.insert(name, event_target_value(&e)); })/></label>
+                    {if long {
+                        view! { <textarea rows="3" disabled=locked prop:value=value on:input=move |e| set(event_target_value(&e))></textarea> }.into_any()
+                    } else {
+                        view! { <input type="text" disabled=locked value=value on:input=move |e| set(event_target_value(&e))/> }.into_any()
+                    }}
+                </label>
             }
         }).collect_view();
         let relation = StoredValue::new(("Copre".to_string(), String::new()));
-        let relations = parse(record.get("rapporti").map_or("", |s| s.as_str()))
-            .into_iter().map(|(word, other)| view! { <div class="dim">{word} " " {other}</div> }).collect_view();
+        let relations = all.relations(&record).into_iter().map(|(word, other)| view! { <div class="dim">{word} " " {other}</div> }).collect_view();
         let title = format!("{tipo} {us} (area {area})");
         let key = StoredValue::new((area, us, tipo));
         Some(view! {
@@ -95,7 +101,7 @@ pub fn Units(
                     let (area, us, tipo) = key.get_value();
                     let mut params = serde_json::Map::from_iter([("area".to_string(), json!(area)), ("us".to_string(), json!(us)), ("tipo".to_string(), json!(tipo))]);
                     for (name, value) in typed.get_value() {
-                        if !value.trim().is_empty() { params.insert(name.to_string(), json!(value)); }
+                        params.insert(name.to_string(), json!(value.trim()));
                     }
                     run.run(("pa_us", Value::Object(params)));
                 }>{t("Salva la scheda", "Save the form")}</button></div>
@@ -107,8 +113,8 @@ pub fn Units(
                     </select>
                     <input size="5" placeholder="US" aria-label=t("Altra US", "Other unit") disabled=locked on:input=move |e| relation.update_value(|r| r.1 = event_target_value(&e))/>
                     <button class="plain" disabled=locked on:click=move |_| {
-                        let ((area, us, _), (word, other)) = (key.get_value(), relation.get_value());
-                        if !other.trim().is_empty() { run.run(("pa_relation", json!({"area": area, "us": us, "relation": word, "other": other.trim()}))); }
+                        let ((area, us, tipo), (word, other)) = (key.get_value(), relation.get_value());
+                        if !other.trim().is_empty() { run.run(("pa_relation", json!({"area": area, "us": us, "tipo": tipo, "relation": word, "other": other.trim()}))); }
                     }>{t("Aggiungi", "Add")}</button>
                 </div>
             </div>
@@ -120,6 +126,7 @@ pub fn Units(
         {move || match database.get() {
             None => without().into_any(),
             Some(all) => {
+                new.set_value(("1".to_string(), String::new(), "US".to_string())); // as the fields show
                 let drawn = |area: &str, us: &str| all.polygons.iter().any(|p| p.us == us && p.area == area);
                 let rows = all.units.iter().map(|u| {
                     let get = |k: &str| u.get(k).cloned().unwrap_or_default();
@@ -167,28 +174,29 @@ pub fn Units(
     }
 }
 
-/// ``[['Copre', '2', '1', 'Sito'], ...]`` as PyArchInit writes it: (relation, other unit).
-fn parse(rapporti: &str) -> Vec<(String, String)> {
-    serde_json::from_str::<Vec<Vec<String>>>(&rapporti.replace('\'', "\""))
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|r| Some((r.first()?.clone(), r.get(1)?.clone())))
-        .collect()
-}
-
-/// The Harris matrix: a unit under those that cover, cut or fill it.
+/// The Harris matrix: a unit under those that cover, cut or fill it. Units are told by area and number.
 #[component]
 pub fn Matrix(database: Signal<Option<PyArchInit>>, open: RwSignal<bool>) -> impl IntoView {
     let drawing = move || {
-        let units = database.get().map(|d| d.units).unwrap_or_default();
-        let names: Vec<String> = units.iter().filter_map(|u| u.get("us").cloned()).collect();
+        let Some(all) = database.get() else { return ().into_any() };
+        let mut names: Vec<String> = Vec::new();
         let mut below: Vec<(String, String)> = Vec::new();
-        for unit in &units {
-            let Some(us) = unit.get("us") else { continue };
-            for (word, other) in parse(unit.get("rapporti").map_or("", |s| s.as_str())) {
-                let edge = match word.as_str() {
-                    "Copre" | "Taglia" | "Riempie" | "Si appoggia a" => (us.clone(), other),
-                    "Coperto da" | "Tagliato da" | "Riempito da" | "Gli si appoggia" => (other, us.clone()),
+        let areas = all.units.iter().map(|u| u.get("area")).collect::<std::collections::BTreeSet<_>>().len();
+        let label = |area: &str, us: &str| if areas > 1 { format!("{area}/{us}") } else { us.to_string() };
+        for unit in &all.units {
+            let (Some(area), Some(us)) = (unit.fields.get("area"), unit.fields.get("us")) else { continue };
+            let name = label(area, us);
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        for unit in &all.units {
+            let (Some(area), Some(us)) = (unit.fields.get("area"), unit.fields.get("us")) else { continue };
+            for (word, other) in &unit.relations {
+                let (here, there) = (label(area, us), label(area, other));
+                let edge = match word.to_lowercase().as_str() {
+                    "copre" | "taglia" | "riempie" | "si appoggia a" => (here, there),
+                    "coperto da" | "tagliato da" | "riempito da" | "gli si appoggia" => (there, here),
                     _ => continue,
                 };
                 if names.contains(&edge.0) && names.contains(&edge.1) && !below.contains(&edge) {
@@ -226,7 +234,7 @@ pub fn Matrix(database: Signal<Option<PyArchInit>>, open: RwSignal<bool>) -> imp
             <rect x=x - 30.0 y=y - 15.0 width="60" height="30" fill="none" stroke="currentColor" stroke-width="1.5"></rect>
             <text x=*x y=y + 5.0 text-anchor="middle" fill="currentColor">{n.clone()}</text>
         }).collect_view();
-        view! { <svg width=width height=height viewBox=format!("0 0 {width} {height}")>{lines}{boxes}</svg> }
+        view! { <svg width=width height=height viewBox=format!("0 0 {width} {height}")>{lines}{boxes}</svg> }.into_any()
     };
     view! {
         <Show when=move || open.get()>

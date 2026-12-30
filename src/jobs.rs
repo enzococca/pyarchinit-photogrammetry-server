@@ -14,6 +14,7 @@ use tokio::sync::{watch, Semaphore};
 const SOURCE: &str = include_str!("../engine/ppg_web_engine.py");
 const ARCHAEO: &str = include_str!("../engine/ppg_web_archaeo.py");
 const LOG: usize = 500;
+const ASK: Duration = Duration::from_secs(120);
 /// Given to a cancelled step to stop by itself before its process is killed.
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -42,6 +43,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Returns once a cancel is asked (keeps no borrow of the channel across an await).
 async fn asked_to_stop(cancel: &mut watch::Receiver<u8>, level: u8) {
     let _ = cancel.wait_for(|c| *c >= level).await;
+}
+
+/// The engine and what it started.
+fn kill_all(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        // SAFETY: a signal to the group the engine leads; no memory is involved
+        unsafe {
+            libc::killpg(pid as i32, libc::SIGKILL);
+        }
+    }
+    let _ = child.start_kill();
 }
 
 pub struct Jobs {
@@ -88,7 +101,9 @@ impl Jobs {
 
     /// The one JSON line of `commands` or `status`.
     async fn ask(&self, args: &[OsString]) -> Option<Value> {
-        let done = self.command().args(args).stdin(Stdio::null()).output().await.ok()?;
+        // a project that makes the engine loop must not hold up every other one
+        let run = self.command().args(args).stdin(Stdio::null()).output();
+        let done = tokio::time::timeout(ASK, run).await.ok()?.ok()?;
         if !done.status.success() {
             eprintln!("engine: {}", String::from_utf8_lossy(&done.stderr));
             return None;
@@ -98,6 +113,12 @@ impl Jobs {
 
     pub async fn schema(&self) -> Option<Value> {
         self.schema.get_or_try_init(|| async { self.ask(&["commands".into()]).await.ok_or(()) }).await.ok().cloned()
+    }
+
+    /// Copy the rows of an uploaded PyArchInit database into the project's one; false when refused.
+    pub async fn import_database(&self, project: PathBuf, upload: PathBuf) -> bool {
+        let _one = self.asking.lock().await;
+        self.ask(&["import-db".into(), project.into(), upload.into()]).await.is_some_and(|v| v["ok"] == true)
     }
 
     pub async fn plugins(&self) -> Option<Value> {
@@ -172,7 +193,11 @@ impl Jobs {
             turn = self.turn.clone().acquire_owned() => turn,
             _ = asked_to_stop(&mut cancel, 1) => return cancelled,
         };
-        let spawned = self.command().args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn();
+        let mut command = self.command();
+        command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+        #[cfg(unix)]
+        command.process_group(0);
+        let spawned = command.spawn();
         let mut child = match spawned {
             Ok(child) => child,
             Err(e) => return failed(format!("the engine does not start: {e}")),
@@ -215,11 +240,11 @@ impl Jobs {
                     deadline.as_mut().reset(tokio::time::Instant::now() + PATIENCE);
                 }
                 _ = asked_to_stop(&mut killing, 2) => {
-                    let _ = child.start_kill();
+                    kill_all(&mut child);
                     break;
                 }
                 _ = &mut deadline => {
-                    let _ = child.start_kill();
+                    kill_all(&mut child);
                     break;
                 }
             }
