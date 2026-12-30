@@ -100,7 +100,14 @@ def plan(chunk, root: Path) -> None:
             grey = ((z.filled(low) - low) / max(high - low, 1e-9) * 215 + 20).astype(np.uint8)
             data, alpha = np.stack([grey] * 3), (~np.ma.getmaskarray(z)).astype(np.uint8) * 255
         t = src.transform * src.transform.scale(src.width / width, src.height / height)
-        Image.fromarray(np.dstack([*data.astype(np.uint8), alpha.astype(np.uint8)]), "RGBA").save(image)
+        picture = np.dstack([*data.astype(np.uint8), alpha.astype(np.uint8)])
+        rows, columns = np.nonzero(picture[..., 3])
+        if len(rows):  # only where there is something: a survey can sit in a corner of its raster
+            x0, y0 = int(columns.min()), int(rows.min())
+            picture = picture[y0 : int(rows.max()) + 1, x0 : int(columns.max()) + 1]
+            height, width = picture.shape[:2]
+            t = t * t.translation(x0, y0)
+        Image.fromarray(picture, "RGBA").save(image)
     about.write_text(json.dumps({"width": width, "height": height, "transform": [t.a, t.b, t.c, t.d, t.e, t.f],
                                  "chunk": chunk.key, "frame": frame(chunk)}))
 

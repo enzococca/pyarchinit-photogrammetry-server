@@ -331,3 +331,26 @@ def test_an_existing_project_is_imported_with_its_photos_linked(project, tmp_pat
     assert link.is_symlink() and link.resolve().is_file() and (target.parent / "thumbs" / first["thumb"]).is_file()
     assert (project / "p.ppg").read_bytes() == before, "the source is only read"
     assert run("import", target, project / "p.ppg")[0] == 2, "never over a project"
+
+
+def test_the_plan_leaves_out_the_empty_margins(tmp_path):
+    from types import SimpleNamespace
+
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+
+    sys.path.insert(0, str(ENGINE.parent))
+    import ppg_web_archaeo as archaeo
+
+    data = np.zeros((4, 1000, 1200), np.uint8)
+    data[:, 400:500, 600:800] = 200
+    with rasterio.open(tmp_path / "o.tif", "w", driver="GTiff", width=1200, height=1000, count=4, dtype="uint8",
+                       transform=from_origin(100.0, 50.0, 0.01, 0.01)) as out:
+        out.write(data)
+    chunk = SimpleNamespace(product_path=lambda name: tmp_path / "o.tif" if name == "orthomosaic" else None,
+                            meta={}, crs=None, transform=None, key=0)
+    archaeo.plan(chunk, tmp_path)
+    found = json.loads((tmp_path / "plan.json").read_text())
+    assert (found["width"], found["height"]) == (200, 100)
+    assert found["transform"] == [0.01, 0.0, 106.0, 0.0, -0.01, 46.0]

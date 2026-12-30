@@ -731,7 +731,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
                                 <button class="thumb" class:on=move || camera.get() == Some(key) title=label.clone()
                                     on:click=move |_| { camera.set(Some(key)); tab.set(Tab::Photo); }>
                                     <img src=format!("{}/thumb/{thumb}", base.get_value()) alt="" loading="lazy"/>
-                                    <span>{label.clone()}{aligned.then(|| view! { <span class="good">"✓"</span> })}</span>
+                                    <span><i>{label.clone()}</i>{aligned.then(|| view! { <span class="good">"✓"</span> })}</span>
                                 </button>
                             }
                         }

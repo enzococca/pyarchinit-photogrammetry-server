@@ -52,15 +52,29 @@ pub fn PlanView(
         let path = move |world: &[[f64; 2]]| {
             world.iter().map(|w| { let (x, y) = plan.pixel(*w); format!("{x:.1},{y:.1}") }).collect::<Vec<_>>().join(" ")
         };
-        let units = database.get().map(|d| d.polygons).unwrap_or_default().into_iter().map(|p| {
+        let polygons = database.get().map(|d| d.polygons).unwrap_or_default();
+        // a unit in many pieces is named once, on the largest
+        let area = |q: &[[f64; 2]]| q.windows(2).map(|w| w[0][0] * w[1][1] - w[1][0] * w[0][1]).sum::<f64>().abs();
+        let mut largest = std::collections::HashMap::<(String, String, String), (usize, f64)>::new();
+        for (k, p) in polygons.iter().enumerate() {
+            let size = area(&p.points);
+            let best = largest.entry((p.area.clone(), p.us.clone(), p.tipo.clone())).or_insert((k, size));
+            if size > best.1 {
+                *best = (k, size);
+            }
+        }
+        let named: std::collections::HashSet<usize> = largest.values().map(|v| v.0).collect();
+        let units = polygons.into_iter().enumerate().map(|(k_, p)| {
             let n = p.points.len().max(1) as f64;
             let centre = p.points.iter().fold([0.0, 0.0], |s, q| [s[0] + q[0] / n, s[1] + q[1] / n]);
             let (cx, cy) = plan.pixel(centre);
             let colour = if p.tipo == "USM" { "#ffd400" } else { "#ff2d55" };
             view! {
                 <polygon points=path(&p.points) fill=colour fill-opacity="0.18" stroke=colour stroke-width=2.0 * k></polygon>
-                <text x=cx y=cy text-anchor="middle" fill="#fff" stroke="#000" stroke-width=3.0 * k paint-order="stroke" font-size=15.0 * k>
-                    {format!("{} {}", p.tipo, p.us)}<title>{format!("area {}", p.area)}</title></text>
+                {named.contains(&k_).then(|| view! {
+                    <text x=cx y=cy text-anchor="middle" fill="#fff" stroke="#000" stroke-width=3.0 * k paint-order="stroke" font-size=15.0 * k>
+                        {format!("{} {}", p.tipo, p.us)}<title>{format!("area {}", p.area)}</title></text>
+                })}
             }
         }).collect_view();
         let draft = points.get();
