@@ -31,7 +31,7 @@ Sulla macchina che farà da server (Linux, Windows o macOS):
    ```
 
 Per una prova sulla stessa macchina aggiungi `--insecure-cookies` e apri http://127.0.0.1:8090. Per PyArchInit serve
-SpatiaLite installato (su Linux il pacchetto `libsqlite3-mod-spatialite`).
+SpatiaLite installato (su Linux, anche senza schermo: `apt install libsqlite3-mod-spatialite libegl1 libgl1 libgomp1`).
 
 Per le finestre dei plugin copia le cartelle dei plugin installati dal programma desktop (senza `_data`) in una
 cartella del server e aggiungi `--desktop-panes QUELLA_CARTELLA`. Su macOS stanno in

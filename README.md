@@ -31,7 +31,7 @@ On the machine that will be the server (Linux, Windows or macOS):
    ```
 
 For a try on the same machine add `--insecure-cookies` and open http://127.0.0.1:8090. SpatiaLite must be installed
-for PyArchInit (on Linux the package `libsqlite3-mod-spatialite`).
+for PyArchInit (on Linux, without a screen: `apt install libsqlite3-mod-spatialite libegl1 libgl1 libgomp1`).
 
 For the plugins' windows, copy the plugin folders installed by the desktop program (without `_data`) into a folder of
 the server and add `--desktop-panes THAT_FOLDER`. On macOS they are in
