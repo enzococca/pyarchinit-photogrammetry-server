@@ -96,7 +96,9 @@ pub fn Layers(
                         <p><b>{t("Disegno libero", "Free drawing")}</b></p>
                         <table><tbody>{drawn.into_iter().map(|d| {
                             let id = d.id.clone();
-                            let kind = match d.kind.as_str() { "line" => t("linea", "line"), "polygon" => t("poligono", "polygon"), _ => t("punto", "point") };
+                            let kind = match d.kind.as_str() {
+                                "line" => t("linea", "line"), "polygon" => t("poligono", "polygon"), "breakline" => t("di rottura", "break line"),
+                                "soft" => t("morbida", "soft line"), "boundary" => t("contorno", "outline"), _ => t("punto", "point") };
                             view! {
                                 <tr><td>{tick(free_key(&d.id))}</td><td>{d.name.clone()}</td><td class="dim">{kind}</td>
                                     <td><button title=t("Cancella", "Delete") disabled=locked on:click=move |_| run.run(("free_remove", json!({"id": id})))><Icon name="delete" colour="red"/></button></td></tr>

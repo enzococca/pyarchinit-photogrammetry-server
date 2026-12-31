@@ -345,7 +345,10 @@ def contours(chunk, root: Path, v: dict) -> None:
 def tin(chunk, root: Path, v: dict, progress) -> None:
     from pyarchinit_photogrammetry.engine.tin import build_tin, export
 
-    made = build_tin(chunk, source="dem", progress=progress)
+    from pyarchinit_photogrammetry.archaeo import breaklines
+
+    lines = breaklines.for_tin(breaklines.records(chunk)) if v["lines"] else []
+    made = build_tin(chunk, source="dem", breaklines=lines, progress=progress)
     suffix = ".xml" if v["format"] == "landxml" else "." + v["format"]
     export(made, _fresh(root / "documents", "tin", suffix), crs=chunk.crs)
 

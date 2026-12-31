@@ -7,7 +7,8 @@ from pathlib import Path
 
 
 # ---------------------------------------------------------------------------- drawing
-def _height(chunk, x: float, y: float) -> float:
+def _height(chunk, x: float, y: float, needed: bool = True) -> float | None:
+    """The height of the DEM there; outside it an error, or None when it is not ``needed``."""
     import rasterio
 
     for name in ("dem",):
@@ -17,7 +18,9 @@ def _height(chunk, x: float, y: float) -> float:
                 value = next(src.sample([(x, y)], masked=True))[0]
                 if value is not None and str(value) != "--":
                     return float(value)
-    raise ValueError("there is no height there: draw on the surveyed surface, with the DEM built")
+    if needed:
+        raise ValueError("there is no height there: draw on the surveyed surface, with the DEM built")
+    return None
 
 
 def drawings(chunk) -> list[dict]:
@@ -28,7 +31,32 @@ def drawings(chunk) -> list[dict]:
         points = [xyz] if f.get("kind") == "point" and xyz and not isinstance(xyz[0], (list, tuple)) else xyz
         out.append({"id": f.get("id"), "kind": f.get("kind"), "name": f.get("name") or "", "layer": f.get("layer") or "",
                     "points": [[round(float(p[0]), 4), round(float(p[1]), 4)] for p in points]})
+    from pyarchinit_photogrammetry.archaeo import breaklines
+
+    for r in breaklines.records(chunk):
+        out.append({"id": r.get("id"), "kind": r["kind"], "name": breaklines.label(r) or breaklines.KIND_LABELS[r["kind"]],
+                    "layer": breaklines.LAYER, "points": [[round(c[0], 4), round(c[1], 4)] for c in r["coords"]]})
     return out
+
+
+def line_add(chunk, v, progress) -> None:
+    """A break line, a soft line or the outline of the TIN, kept as the desktop keeps them."""
+    from pyarchinit_photogrammetry.archaeo import breaklines
+
+    if v["kind"] == "boundary" and len(v["points"]) < 3:
+        raise ValueError("an outline takes at least three points")
+    if chunk.product_path("dem") is None:
+        raise ValueError("a DEM is needed: the line takes its heights")
+    xyz = [(x, y, _height(chunk, x, y, needed=False)) for x, y in v["points"]]
+    attributes = {"etichetta": v["title"]} if v["title"] else {}
+    chunk.meta.setdefault("drawings", {}).setdefault("lines", []).append(breaklines.new_record(v["kind"], xyz, attributes))
+
+
+def _line(chunk, ident: str) -> dict:
+    found = next((r for r in (chunk.meta.get("drawings") or {}).get("lines", []) if r.get("id") == ident), None)
+    if found is None:
+        raise ValueError("no such drawing")
+    return found
 
 
 def free_add(chunk, v, progress) -> None:
@@ -54,7 +82,12 @@ def free_reshape(chunk, v, progress) -> None:
 
     old = next((f for f in (chunk.meta.get("drawings") or {}).get("free", []) if f.get("id") == v["id"]), None)
     if old is None:
-        raise ValueError("no such drawing")
+        line = _line(chunk, v["id"])
+        had = line["coords"]
+        # as above; a vertex off the DEM has no height, as on the desktop
+        line["coords"] = [next(([x, y, q[2]] for q in had if abs(q[0] - x) < 1e-3 and abs(q[1] - y) < 1e-3), None)
+                          or [x, y, _height(chunk, x, y, needed=False)] for x, y in v["points"]]
+        return
     had = old.get("xyz") or []
     # a vertex not moved keeps its height: drawn on a wall or imported, it need not be the ground's
     xyz = [next(([x, y, float(q[2])] for q in had if abs(q[0] - x) < 1e-3 and abs(q[1] - y) < 1e-3), None)
@@ -66,7 +99,54 @@ def free_remove(chunk, v, progress) -> None:
     from pyarchinit_photogrammetry.core import free_drawings
 
     if not free_drawings.remove(chunk, [v["id"]]):
-        raise ValueError("no such drawing")
+        chunk.meta["drawings"]["lines"].remove(_line(chunk, v["id"]))
+
+
+# ---------------------------------------------------------------------------- SAM
+def sam(chunk, root: Path, v: dict, progress) -> None:
+    """The outline of what was clicked on the orthomosaic, written aside for the page to show and to save as a
+    unit; the project is not touched. ``labels``: a 1 (part of it) or a 0 (not part of it) per click."""
+    import json
+
+    import numpy as np
+    from pyarchinit_photogrammetry.ai import sam_env
+    from pyarchinit_photogrammetry.ai.sam import segment_orthomosaic
+
+    from ppg_web_archaeo import frame
+
+    if not sam_env.available():
+        raise ValueError("SAM 2.1 is not installed on the server")
+    if chunk.orthomosaic_path is None or chunk.meta.get("web_frame", frame(chunk)) != frame(chunk):
+        raise ValueError("SAM looks at the orthomosaic: build it (again) first")
+    (x0, y0), (x1, y1) = v["bounds"][:2]
+    progress(0.1, "SAM 2.1")
+    segmenter = sam_env.make_segmenter("small")
+    try:
+        unit = segment_orthomosaic(chunk, segmenter, points=np.asarray(v["points"], float),
+                                   labels=[int(c) for c in v["labels"]],
+                                   bounds=(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)))
+    finally:
+        segmenter.close()
+    shape = unit.geometry
+    if shape.is_empty:
+        raise ValueError("SAM found nothing there: click elsewhere or zoom")
+    largest = max(getattr(shape, "geoms", [shape]), key=lambda g: g.area)
+    ring = [[round(float(c[0]), 4), round(float(c[1]), 4)] for c in largest.exterior.coords][:-1]
+    step = 1 + len(ring) // 2000
+    (root / "sam.json").write_text(json.dumps({"chunk": chunk.key, "frame": frame(chunk), "prompts": v["points"],
+                                               "labels": v["labels"], "ring": ring[::step]}))
+
+
+def current_sam(chunk, root: Path) -> dict | None:
+    import json
+
+    from ppg_web_archaeo import frame
+
+    about = root / "sam.json"
+    if not about.is_file():
+        return None
+    found = json.loads(about.read_text())
+    return found if found.get("chunk") == chunk.key and found.get("frame") == frame(chunk) else None
 
 
 # ---------------------------------------------------------------------------- chunks and photos

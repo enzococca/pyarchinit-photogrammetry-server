@@ -168,7 +168,7 @@ EDITS = [
     ("import_reference", [text("text", 1_000_000, lines=True)], _import_reference),
 ]
 REQUIRED = {"label", "camera", "x", "y", "marker", "a", "b", "distance", "text", "chunk", "points", "site", "area",
-            "us", "other", "name", "steps", "source", "gid", "id", "reference", "on"}
+            "us", "other", "name", "steps", "source", "gid", "id", "reference", "on", "labels", "bounds"}
 
 
 def points(name):
@@ -223,7 +223,7 @@ def tidy(doc, root: Path) -> None:
 US = [text("area", 20), text("us", 20), choice("tipo", "Tipo", "Type", ["US", "USM"])]
 # edits of what is on screen name the chunk they were made on
 ON_CHUNK = {"marker_add", "marker_place", "marker_unplace", "marker_reference", "marker_remove", "scalebar",
-            "section", "pa_draw", "free_add", "spot", "free_remove", "free_reshape", "pa_reshape", "crop", "photo_enable"}
+            "section", "pa_draw", "line_add", "sam", "free_add", "spot", "free_remove", "free_reshape", "pa_reshape", "crop", "photo_enable"}
 RELATIONS = ["Copre", "Coperto da", "Taglia", "Tagliato da", "Riempie", "Riempito da", "Si appoggia a",
              "Gli si appoggia", "Uguale a", "Si lega a"]
 
@@ -250,6 +250,9 @@ ident = lambda name: text(name, 80)  # noqa: E731
 MORE = [
     ("free_add", [choice("kind", "Tipo", "Kind", ["line", "polygon", "point"]), text("title", 80, lines=True, default=""), points("points")], more.free_add),
     ("spot", [points("points")], more.spot),
+    ("line_add", [choice("kind", "Tipo", "Kind", ["breakline", "soft", "boundary"]), text("title", 80, lines=True, default=""), points("points")], more.line_add),
+    # not an edit: it writes what it found aside (handled before the project is saved)
+    ("sam", [points("points"), text("labels", 2000), points("bounds")], more.sam),
     ("free_remove", [ident("id")], more.free_remove),
     ("free_reshape", [ident("id"), points("points")], more.free_reshape),
     ("chunk_align", [whole("reference"), choice("method", "Metodo", "Method", ["markers", "points", "cameras"])], more.chunk_align),
@@ -259,7 +262,7 @@ MORE = [
 ]
 # the edits that change the project file only: the last one can be taken back
 UNDOABLE = {"marker_add", "marker_place", "marker_unplace", "marker_reference", "marker_remove", "scalebar",
-            "import_reference", "free_add", "spot", "free_remove", "free_reshape", "photo_enable"}
+            "import_reference", "line_add", "free_add", "spot", "free_remove", "free_reshape", "photo_enable"}
 
 # the tools of the menu Strumenti: id, Italian, English, parameters, function, how it is called
 TOOLS = [
@@ -270,7 +273,8 @@ TOOLS = [
     ("contours", "Curve di livello", "Contour lines",
      [number("interval", "Equidistanza (m)", "Interval (m)", 0.001, 1000.0, 0.1), choice("format", "Formato", "Format", ["dxf", "gpkg", "geojson"])],
      archaeo.contours, True),
-    ("tin", "TIN dal DEM", "TIN from the DEM", [choice("format", "Formato", "Format", ["dxf", "ply", "obj", "gpkg", "landxml"])],
+    ("tin", "TIN dal DEM", "TIN from the DEM", [choice("format", "Formato", "Format", ["dxf", "ply", "obj", "gpkg", "landxml"]),
+      {**flag("lines"), "it": "Con le linee di rottura disegnate", "en": "With the drawn break lines", "default": True}],
      archaeo.tin, "progress"),
     ("volume", "Volumi", "Volumes", [number("plane", "Quota del piano (m, vuoto: punto più basso)", "Plane height (m)", -1e5, 1e5)],
      archaeo.volume, True),
@@ -395,7 +399,7 @@ def values(params, given, required=False) -> dict:
 
 def status(path: Path, doc=None) -> dict:
     empty = {"photos": 0, "aligned": 0, "products": [], "files": {}, "cameras": [], "markers": [], "scalebars": [],
-             "chunks": [], "documents": [], "plan": None, "pyarchinit": None, "drawings": [], "undo": False}
+             "chunks": [], "documents": [], "plan": None, "pyarchinit": None, "drawings": [], "undo": False, "sam": None}
     if not path.exists():
         return empty
     import pyarchinit_photogrammetry as ppg
@@ -417,7 +421,7 @@ def status(path: Path, doc=None) -> dict:
             "chunks": [{"key": c.key, "label": c.label, "active": c.key == chunk.key} for c in doc.chunks],
             "documents": archaeo.documents(path.parent), "drawings": more.drawings(chunk),
             "undo": path.with_name("undo.ppg").is_file(), "pyarchinit": archaeo.summary(chunk, path.parent),
-            "plan": archaeo.current_plan(chunk, path.parent),
+            "plan": archaeo.current_plan(chunk, path.parent), "sam": more.current_sam(chunk, path.parent),
             # relative to the project's folder: what may be downloaded
             "files": {n: p.relative_to(root).as_posix() for n, p in files.items() if p.is_relative_to(root)},
             "cameras": [{"key": c.key, "label": c.label, "file": Path(c.path).name, "thumb": f"{chunk.key}_{c.key}.jpg", "enabled": c.enabled, "aligned": c.key in aligned}
@@ -711,6 +715,12 @@ def main(argv) -> int:
             return 0
         if on is not None and on != chunk.key:
             raise ValueError("the chunk shown is not the active one any more: reload the page")
+        if argv[2] == "sam":
+            if len(values_of["labels"]) != len(values_of["points"]) or set(values_of["labels"]) - set("01"):
+                raise ValueError("labels: a 0 or a 1 for each point")
+            more.sam(chunk, path.parent, values_of, progress)
+            say({"type": "done", "result": status(path, doc)})
+            return 0
         if argv[2] == "undo":
             more.undo(path)
             doc = ppg.Document.open(path)

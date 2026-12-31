@@ -167,6 +167,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
     let editor = Memo::new(move |_| project.with(|p| p.as_ref().is_some_and(|p| p.role == "editor")));
     let running = Memo::new(move |_| job.with(|j| j.running));
     let locked = Signal::derive(move || !editor.get() || running.get());
+    let sam = Signal::derive(move || project.with(|p| p.as_ref().and_then(|p| p.status.sam.clone())));
     let free = Signal::derive(move || project.with(|p| p.as_ref().map(|p| p.status.drawings.clone()).unwrap_or_default()));
     let database = Signal::derive(move || project.with(|p| p.as_ref().and_then(|p| p.status.pyarchinit.clone())));
     let started = move |command: String, result: Result<gloo_net::http::Response, gloo_net::Error>| match result {
@@ -179,7 +180,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
     };
     // every change of the project is a command of the engine, a step or an edit by hand
     let run = move |id: &'static str, mut params: Value| {
-        const ON_CHUNK: [&str; 8] = ["marker_add", "marker_place", "marker_unplace", "marker_reference", "marker_remove", "scalebar", "section", "pa_draw"];
+        const ON_CHUNK: [&str; 10] = ["marker_add", "marker_place", "marker_unplace", "marker_reference", "marker_remove", "scalebar", "section", "pa_draw", "line_add", "sam"];
         const MORE_ON_CHUNK: [&str; 5] = ["free_add", "spot", "free_remove", "crop", "photo_enable"];
         const SHAPES: [&str; 2] = ["free_reshape", "pa_reshape"];
         let active = project.with_untracked(|p| p.as_ref().and_then(|p| p.status.chunks.iter().find(|c| c.active).map(|c| c.key)));
@@ -243,6 +244,8 @@ pub fn Workspace(slug: String) -> impl IntoView {
         "" => String::new(),
         _ if id.starts_with("marker") || id.starts_with("pa_") || id.starts_with("free_") || id == "spot" || id == "photo_enable" || id == "scalebar" || id == "import_reference" => t("Salvo", "Saving").to_string(),
         "section" => t("Sezione", "Section").to_string(),
+        "line_add" => t("Salvo", "Saving").to_string(),
+        "sam" => t("SAM cerca il contorno", "SAM is looking for the outline").to_string(),
         "report" => "Report".to_string(),
         "batch" => "Batch".to_string(),
         "undo" => t("Annulla", "Undo").to_string(),
@@ -555,7 +558,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
     let plan = Memo::new(move |_| project.with(|p| p.as_ref().and_then(|p| p.status.plan.map(|plan| (plan, p.view)))));
     let draw_area = move || match plan.get() {
         Some((plan, version)) => view! {
-            <PlanView url=format!("{}/plan.png?v={version}", base.get_value()) plan=plan database=database free=free hidden=hidden locked=locked run=command note=note/>
+            <PlanView url=format!("{}/plan.png?v={version}", base.get_value()) plan=plan database=database free=free hidden=hidden locked=locked sam=sam run=command note=note/>
         }.into_any(),
         None => view! { <div class="stage">{empty("ortho", t("Per disegnare serve un DEM o un'ortofoto.", "A DEM or an orthomosaic is needed to draw on."))}</div> }.into_any(),
     };
@@ -700,6 +703,9 @@ pub fn Workspace(slug: String) -> impl IntoView {
                     let chosen = p.default.as_str().unwrap_or_default().to_string();
                     let options = p.choices.iter().map(|c| view! { <option value=c.clone() selected=*c == chosen>{c.clone()}</option> }).collect_view();
                     view! { <label>{label}<select on:change=move |e| set(event_target_value(&e))>{options}</select></label> }.into_any()
+                } else if p.kind == "flag" {
+                    let chosen = p.default == json!(true);
+                    view! { <label class="tick"><input type="checkbox" checked=chosen on:change=move |e| set(event_target_checked(&e).to_string())/>{label}</label> }.into_any()
                 } else {
                     view! { <label>{label}<input inputmode="decimal" placeholder=t("automatica", "automatic") on:input=move |e| set(event_target_value(&e))/></label> }.into_any()
                 }
@@ -719,6 +725,8 @@ pub fn Workspace(slug: String) -> impl IntoView {
                                     if let Some(v) = values.get_value().get(&p.name) {
                                         if p.kind == "choice" {
                                             params.insert(p.name.clone(), json!(v));
+                                        } else if p.kind == "flag" {
+                                            params.insert(p.name.clone(), json!(v == "true"));
                                         } else if let Ok(n) = v.replace(',', ".").parse::<f64>() {
                                             params.insert(p.name.clone(), json!(n));
                                         }

@@ -20,6 +20,9 @@ pub fn Canvas(
     placing: Signal<bool>,
     /// The pixel clicked.
     place: Callback<(f64, f64)>,
+    /// Told at each click which part of the picture is in the frame: x0, y0, x1, y1 in its pixels.
+    #[prop(optional)]
+    seen: Option<StoredValue<[f64; 4]>>,
     /// What is drawn over the picture, given the size of a screen pixel in its pixels.
     overlay: Callback<f64, AnyView>,
 ) -> impl IntoView {
@@ -77,6 +80,10 @@ pub fn Canvas(
                 let (ox, oy, s) = at.get_untracked();
                 let (px, py) = ((x - ox) / s, (y - oy) / s);
                 let (w, h) = size.get_untracked();
+                if let (Some(seen), Some(div)) = (seen, frame.get_untracked()) {
+                    let (fw, fh) = (div.client_width() as f64, div.client_height() as f64);
+                    seen.set_value([(-ox / s).max(0.0), (-oy / s).max(0.0), ((fw - ox) / s).min(w), ((fh - oy) / s).min(h)]);
+                }
                 if (0.0..=w).contains(&px) && (0.0..=h).contains(&py) { place.run((px, py)); }
             }
         >

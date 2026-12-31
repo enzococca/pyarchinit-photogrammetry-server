@@ -64,6 +64,15 @@ pub struct Status {
     pub drawings: Vec<Drawing>,
     #[serde(default)]
     pub undo: bool,
+    pub sam: Option<Sam>,
+}
+
+/// What SAM outlined last, and the clicks it was asked with.
+#[derive(Clone, Deserialize, PartialEq)]
+pub struct Sam {
+    pub prompts: Vec<[f64; 2]>,
+    pub labels: String,
+    pub ring: Vec<[f64; 2]>,
 }
 
 fn yes() -> bool {

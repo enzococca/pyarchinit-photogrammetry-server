@@ -564,3 +564,77 @@ def test_program_commands_are_a_chosen_list_and_stay_in_the_project(project, tmp
         code, lines = run("plugin", ppg, stdin=json.dumps({"name": "ppg.info", "args": ["p.ppg", bad]}) + "\n")
         assert code == 2 and "project" in lines[-1]["message"], (bad, lines[-1])
     assert outside.read_text() == "keep"
+
+
+def middle(ppg):
+    """A point in the middle of the plan and the size of half a metre around it."""
+    key = run("status", ppg)[1][0]["chunks"][0]["key"]
+    plan = step(ppg, "chunk_select", chunk=key)["plan"]
+    a, b, c, d, e, f = plan["transform"]
+    return c + a * plan["width"] / 2, f + e * plan["height"] / 2
+
+
+def test_break_lines_drawn_on_the_plan_keep_the_heights_of_the_dem(project, tmp_path):
+    import pyarchinit_photogrammetry as pp
+
+    ppg, _ = fresh(project, tmp_path)
+    x, y = middle(ppg)
+    status = step(ppg, "line_add", kind="breakline", title="piede", points=[[x - 0.2, y], [x + 0.2, y]])
+    (line,) = [d for d in status["drawings"] if d["kind"] == "breakline"]
+    assert line["name"] == "piede" and len(line["points"]) == 2
+    (stored,) = pp.Document.open(ppg).chunk.meta["drawings"]["lines"]
+    assert stored["kind"] == "breakline" and all(c[2] is not None for c in stored["coords"])
+    z = stored["coords"][0][2]
+    status = step(ppg, "free_reshape", id=line["id"], points=[[x - 0.2, y], [x + 0.2, y + 0.1]])
+    (stored,) = pp.Document.open(ppg).chunk.meta["drawings"]["lines"]
+    assert stored["coords"][0][2] == z and abs(stored["coords"][1][1] - (y + 0.1)) < 1e-6
+    step(ppg, "tin", format="dxf", lines=True)
+    assert pp.Document.open(ppg).chunk.meta["tin"]["n_lines"] == 1
+    status = step(ppg, "free_remove", id=line["id"])
+    assert not [d for d in status["drawings"] if d["kind"] == "breakline"]
+    code, lines = run("run", ppg, "line_add", stdin=json.dumps(
+        {"kind": "boundary", "title": "", "points": [[x, y], [x + 0.1, y]]}) + "\n")
+    assert code == 2 and "three" in lines[-1]["message"]
+
+
+def test_clicks_that_sam_cannot_read_are_refused(tmp_path):
+    for labels in ("1", "12", "111"):
+        code, lines = run("run", tmp_path / "p.ppg", "sam", stdin=json.dumps(
+            {"points": [[0, 0], [0, 0]], "labels": labels, "bounds": [[0, 0], [1, 1]]}) + "\n")
+        assert code == 2 and lines[-1]["type"] == "error", (labels, lines)
+
+
+def disc(ppg, x, y, radius):
+    """A white disc painted on the orthomosaic of the project."""
+    import numpy as np
+    import pyarchinit_photogrammetry as pp
+    import rasterio
+
+    with rasterio.open(pp.Document.open(ppg).chunk.orthomosaic_path, "r+") as src:
+        rows, columns = np.mgrid[0:src.height, 0:src.width]
+        t = src.transform
+        inside = (t.c + t.a * (columns + 0.5) - x) ** 2 + (t.f + t.e * (rows + 0.5) - y) ** 2 <= radius ** 2
+        for band in range(1, src.count + 1):
+            data = src.read(band)
+            data[inside] = 255
+            src.write(data, band)
+
+
+def test_sam_outlines_what_is_clicked_and_leaves_the_project_alone(project, tmp_path):
+    from pyarchinit_photogrammetry.ai import sam_env
+
+    if not sam_env.available():
+        pytest.skip("SAM 2.1 is not installed")
+    ppg, _ = fresh(project, tmp_path)
+    x, y = middle(ppg)
+    disc(ppg, x, y, 0.15)  # something to find: the synthetic ground has no objects of its own
+    before = ppg.read_bytes()
+    clicks = [[x, y], [x, y]]
+    status = step(ppg, "sam", points=clicks, labels="11", bounds=[[x - 0.6, y - 0.6], [x + 0.6, y + 0.6]])
+    found = status["sam"]
+    assert found["prompts"] == clicks and found["labels"] == "11" and len(found["ring"]) >= 3
+    assert all(abs(((px - x) ** 2 + (py - y) ** 2) ** 0.5 - 0.15) < 0.03 for px, py in found["ring"]), found["ring"]
+    assert ppg.read_bytes() == before
+    step(ppg, "pa_create", site="S")
+    pa = step(ppg, "pa_draw", area="1", us="7", tipo="US", points=found["ring"])["pyarchinit"]
+    assert [p["us"] for p in pa["polygons"]] == ["7"]

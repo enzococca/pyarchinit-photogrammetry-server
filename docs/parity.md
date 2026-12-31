@@ -20,7 +20,7 @@ command line offers it, with files added to the project. Those forms were genera
 | Workflow: several chunks | part: align (markers, points, cameras), merge | common points, ties, merge of models, options |
 | Workflow: build | web: align to orthomosaic, batch on one or all chunks | rebuild out of date, versions |
 | Tools: photos and masks | part: masks from the model, colour calibration, photos switched on and off | masks drawn or from images / SAM |
-| Tools: drawing | part: unit polygons, section, lines, polygons, points, spot heights, delete, moving vertices | SAM by clicking, break lines, snap, layers of the free drawing, classify drawings |
+| Tools: drawing | part: unit polygons, section, lines, polygons, points, spot heights, break lines (kept as the desktop keeps them, used by the TIN), SAM by clicking on the plan, delete, moving vertices | SAM on a box or on the whole area, snap, layers of the free drawing, classify drawings |
 | Tools: orthomosaic, DEM, terrain | part: contours, TIN, volume, relief, void filling | patches, colour chart, normal map, slope, aspect, relief, raster calculator, void filling, coregistration |
 | Tools: cloud and model | part: automatic classification, cleaning | manual classes, classifier, scan colours, plan slices |
 | Tools: archaeology | no | units from Extended Matrix, phases, unit proxies, pottery profile |
