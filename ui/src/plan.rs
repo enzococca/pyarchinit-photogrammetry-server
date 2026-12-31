@@ -2,7 +2,7 @@
 use leptos::prelude::*;
 use serde_json::{json, Value};
 
-use crate::api::{t, Drawing as Free, Plan, PyArchInit, Sam};
+use crate::api::{t, Drawing as Free, Plan, PyArchInit, Sam, Contours};
 use crate::photo::Canvas;
 use crate::Icon;
 
@@ -34,6 +34,7 @@ pub fn PlanView(
     locked: Signal<bool>,
     /// What SAM found last.
     sam: Signal<Option<Sam>>,
+    contours: Signal<Option<Contours>>,
     /// The drawing a plugin waits for (kind, what it says), and where it goes (None: given up).
     asked: Signal<Option<(String, String)>>,
     drawn: Callback<Option<Vec<[f64; 2]>>>,
@@ -301,7 +302,16 @@ pub fn PlanView(
             let (x, y) = plan.pixel(*w);
             view! { <circle cx=x cy=y r=5.0 * k fill=if l == '1' { "#00e676" } else { "#ff3b30" } stroke="#000" stroke-width=k></circle> }
         }).collect_view();
+        let levels = contours.get().filter(|_| !off.contains(crate::layers::CONTOURS)).map(|c| c.lines.into_iter().map(|l| {
+            let named = l.index && !off.contains(crate::layers::LABELS);
+            let (x, y) = l.points.get(l.points.len() / 2).map(|w| plan.pixel(*w)).unwrap_or_default();
+            view! {
+                <polyline points=path(&l.points) fill="none" stroke=if l.index { "#fff" } else { "#cfd8dc" } stroke-width=(if l.index { 1.8 } else { 0.9 }) * k><title>{format!("{:.3} m", l.z)}</title></polyline>
+                {named.then(|| view! { <text x=x y=y fill="#fff" stroke="#000" stroke-width=3.0 * k paint-order="stroke" font-size=11.0 * k>{format!("{:.2}", l.z)}</text> })}
+            }
+        }).collect_view());
         view! {
+            {levels}
             {outline}
             {prompts}
             {units}

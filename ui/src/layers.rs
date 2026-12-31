@@ -4,11 +4,12 @@ use std::collections::HashSet;
 use leptos::prelude::*;
 use serde_json::{json, Value};
 
-use crate::api::{t, Drawing, PyArchInit};
+use crate::api::{t, Drawing, PyArchInit, Contours};
 use crate::Icon;
 
 /// The key of the labels in the set of what is hidden.
 pub const LABELS: &str = "labels";
+pub const CONTOURS: &str = "contours";
 
 pub fn key(area: &str, us: &str, tipo: &str) -> String {
     format!("{tipo}|{area}|{us}")
@@ -22,6 +23,7 @@ pub fn free_key(id: &str) -> String {
 pub fn Layers(
     free: Signal<Vec<Drawing>>,
     database: Signal<Option<PyArchInit>>,
+    contours: Signal<Option<Contours>>,
     hidden: RwSignal<HashSet<String>>,
     locked: Signal<bool>,
     run: Callback<(&'static str, Value)>,
@@ -48,7 +50,7 @@ pub fn Layers(
                     names.push(one);
                 }
             }
-            if names.is_empty() && free.get().is_empty() {
+            if names.is_empty() && free.get().is_empty() && contours.with(Option::is_none) {
                 return view! { <p class="dim">{t("Nessun disegno su questo chunk: usa Disegna US nella scheda Disegno.", "Nothing drawn on this chunk: use Draw unit in the Drawing tab.")}</p> }.into_any();
             }
             let every: Vec<String> = names.iter().map(|(a, u, k)| key(a, u, k)).collect();
@@ -89,6 +91,7 @@ pub fn Layers(
                     <button class="plain" on:click=move |_| hidden.update(|h| h.extend(all_keys.get_value()))>{t("Nessuno", "None")}</button>
                     <label class="tick">{tick(LABELS.to_string())}{t("Etichette", "Labels")}</label>
                 </div>
+                {contours.with(Option::is_some).then(|| view! { <label class="tick">{tick(CONTOURS.to_string())}{t("Curve di livello", "Contour lines")}</label> })}
                 <table><tbody>{rows}</tbody></table>
                 {move || {
                     let drawn = free.get();

@@ -42,6 +42,7 @@ pub(crate) fn routes() -> Router<Arc<App>> {
         .route("/app/api/p/{slug}/photo/{key}", get(photo))
         .route("/app/api/p/{slug}/thumb/{name}", get(thumb))
         .route("/app/api/p/{slug}/plan.png", get(plan))
+        .route("/app/api/p/{slug}/show/{name}", get(show))
         .route("/app/api/p/{slug}/document/{name}", get(document).put(put_document).layer(DefaultBodyLimit::disable()))
         .route("/app/api/importable", get(importable))
         .route("/app/api/p/{slug}/import", post(import))
@@ -338,6 +339,26 @@ async fn document(State(app): Shared, Path((slug, name)): Path<(String, String)>
     let name = plain(&name)?;
     let response = send(app.work_dir(&slug).join("documents").join(name)).await?;
     Ok(attachment(response, name))
+}
+
+/// A document the browser can show, in the page: shut in a sandbox (a report holds the project's texts, an
+/// added file anything), no script, nothing fetched.
+async fn show(State(app): Shared, Path((slug, name)): Path<(String, String)>, headers: HeaderMap) -> Answer<Response> {
+    member(&app, &headers, &slug)?;
+    let name = plain(&name)?;
+    let kind = match name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).as_deref() {
+        Some("svg") => "image/svg+xml",
+        Some("html") => "text/html; charset=utf-8",
+        Some("txt" | "csv" | "json" | "geojson") => "text/plain; charset=utf-8",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        _ => return Err(StatusCode::NOT_FOUND),
+    };
+    let mut response = send(app.work_dir(&slug).join("documents").join(name)).await?;
+    let made = response.headers_mut();
+    made.insert(header::CONTENT_TYPE, header::HeaderValue::from_static(kind));
+    made.insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static("sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'"));
+    Ok(response)
 }
 
 async fn database(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap) -> Answer<Response> {

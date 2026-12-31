@@ -399,7 +399,7 @@ def values(params, given, required=False) -> dict:
 
 def status(path: Path, doc=None) -> dict:
     empty = {"photos": 0, "aligned": 0, "products": [], "files": {}, "cameras": [], "markers": [], "scalebars": [],
-             "chunks": [], "documents": [], "plan": None, "pyarchinit": None, "drawings": [], "undo": False, "sam": None}
+             "chunks": [], "documents": [], "plan": None, "pyarchinit": None, "drawings": [], "undo": False, "sam": None, "contours": None}
     if not path.exists():
         return empty
     import pyarchinit_photogrammetry as ppg
@@ -422,6 +422,7 @@ def status(path: Path, doc=None) -> dict:
             "documents": archaeo.documents(path.parent), "drawings": more.drawings(chunk),
             "undo": path.with_name("undo.ppg").is_file(), "pyarchinit": archaeo.summary(chunk, path.parent),
             "plan": archaeo.current_plan(chunk, path.parent), "sam": more.current_sam(chunk, path.parent),
+            "contours": archaeo.current_contours(chunk, path.parent),
             # relative to the project's folder: what may be downloaded
             "files": {n: p.relative_to(root).as_posix() for n, p in files.items() if p.is_relative_to(root)},
             "cameras": [{"key": c.key, "label": c.label, "file": Path(c.path).name, "thumb": f"{chunk.key}_{c.key}.jpg", "enabled": c.enabled, "aligned": c.key in aligned}

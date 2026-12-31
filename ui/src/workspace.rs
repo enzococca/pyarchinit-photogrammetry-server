@@ -73,6 +73,11 @@ fn product(name: &str) -> (&'static str, &'static str, String) {
     (icon, colour, t(it, en).to_string())
 }
 
+/// Whether the page can show a document of this name.
+fn shown(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, e)| ["svg", "html", "txt", "csv", "json", "geojson", "png", "jpg", "jpeg"].contains(&e.to_ascii_lowercase().as_str()))
+}
+
 #[component]
 pub fn Workspace(slug: String) -> impl IntoView {
     let project = RwSignal::new(None::<Project>);
@@ -101,6 +106,8 @@ pub fn Workspace(slug: String) -> impl IntoView {
     let plugins = RwSignal::new(None::<Vec<(String, String)>>);
     let asking = RwSignal::new(false);
     let menu = RwSignal::new(false);
+    // the document shown over the page
+    let viewing = RwSignal::new(None::<String>);
     let typed = RwSignal::new((String::new(), String::new()));
     let show_log = RwSignal::new(false);
     let upload = NodeRef::<html::Input>::new();
@@ -111,6 +118,15 @@ pub fn Workspace(slug: String) -> impl IntoView {
         spawn_local(async move {
             match fetch::<Project>(&base.get_value()).await {
                 Ok(p) => {
+                    // a section, a report or a volume just made is shown at once
+                    if matches!(p.job.command.as_str(), "section" | "report" | "volume") && p.job.outcome.as_deref() == Some("done") {
+                        let before = project.with_untracked(|q| q.as_ref().map(|q| q.status.documents.clone()));
+                        if let Some(before) = before {
+                            if let Some(new) = p.status.documents.iter().find(|d| !before.contains(d) && shown(d)) {
+                                viewing.set(Some(new.clone()));
+                            }
+                        }
+                    }
                     job.set(p.job.clone());
                     let gone = camera.get_untracked().is_none_or(|k| !p.status.cameras.iter().any(|c| c.key == k));
                     if gone {
@@ -173,6 +189,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
     let running = Memo::new(move |_| job.with(|j| j.running));
     let locked = Signal::derive(move || !editor.get() || running.get());
     let sam = Signal::derive(move || project.with(|p| p.as_ref().and_then(|p| p.status.sam.clone())));
+    let contours = Signal::derive(move || project.with(|p| p.as_ref().and_then(|p| p.status.contours.clone())));
     let free = Signal::derive(move || project.with(|p| p.as_ref().map(|p| p.status.drawings.clone()).unwrap_or_default()));
     let database = Signal::derive(move || project.with(|p| p.as_ref().and_then(|p| p.status.pyarchinit.clone())));
     let started = move |command: String, result: Result<gloo_net::http::Response, gloo_net::Error>| match result {
@@ -392,7 +409,15 @@ pub fn Workspace(slug: String) -> impl IntoView {
                 {(!p.status.documents.is_empty()).then(|| view! {
                     <p><b>{t("Documenti", "Documents")}</b></p>
                     {p.status.documents.iter().map(|d| view! {
-                        <div class="leaf"><Icon name="download"/><a class="grow" href=format!("{}/document/{d}", base.get_value()) download>{d.clone()}</a></div>
+                        <div class="leaf">
+                            <a href=format!("{}/document/{d}", base.get_value()) download title=t("Scarica", "Download")><Icon name="download"/></a>
+                            {if shown(d) {
+                                let name = d.clone();
+                                view! { <button class="grow" title=t("Apri", "Open") on:click=move |_| viewing.set(Some(name.clone()))>{d.clone()}</button> }.into_any()
+                            } else {
+                                view! { <span class="grow dim" title=t("Il browser non lo mostra: scaricalo", "The browser cannot show it: download it")>{d.clone()}</span> }.into_any()
+                            }}
+                        </div>
                     }).collect_view()}
                 })}
             </div>
@@ -570,7 +595,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
     let plan = Memo::new(move |_| project.with(|p| p.as_ref().and_then(|p| p.status.plan.map(|plan| (plan, p.view)))));
     let draw_area = move || match plan.get() {
         Some((plan, version)) => view! {
-            <PlanView url=format!("{}/plan.png?v={version}", base.get_value()) plan=plan database=database free=free hidden=hidden locked=locked sam=sam asked=desk.asked() drawn=drawn run=command note=note/>
+            <PlanView url=format!("{}/plan.png?v={version}", base.get_value()) plan=plan database=database free=free hidden=hidden locked=locked sam=sam contours=contours asked=desk.asked() drawn=drawn run=command note=note/>
         }.into_any(),
         None => view! { <div class="stage">{empty("ortho", t("Per disegnare serve un DEM o un'ortofoto.", "A DEM or an orthomosaic is needed to draw on."))}</div> }.into_any(),
     };
@@ -861,7 +886,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
                     {move || if side.get() == 1 { reference_panel().into_any() } else { tree().into_any() }}
                 </div>
                 <div class="scroll" style:display=move || if side.get() == 2 { "block" } else { "none" }>
-                    <Layers free=free database=database hidden=hidden locked=locked run=command show=Callback::new(move |()| tab.set(Tab::Draw))/>
+                    <Layers free=free database=database contours=contours hidden=hidden locked=locked run=command show=Callback::new(move |()| tab.set(Tab::Draw))/>
                 </div>
                 <div class="scroll" style:display=move || if side.get() == 3 { "block" } else { "none" }>
                     <Units base=base.get_value() database=database locked=locked run=command note=note changed=Callback::new(move |()| reload()) matrix=matrix/>
@@ -915,6 +940,19 @@ pub fn Workspace(slug: String) -> impl IntoView {
             </Show>
             <footer class="status" aria-live="polite">{status_line}</footer>
             {dialog_view}
+            {move || viewing.get().map(|name| {
+                let address = format!("{}/show/{name}", base.get_value());
+                view! {
+                    <div class="shade" on:click=move |e| if e.target() == e.current_target() { viewing.set(None) }>
+                        <div class="dialog viewer" role="dialog" aria-modal="true" aria-label=name.clone()>
+                            <h2>{name.clone()}<span>
+                                <a href=address.clone() target="_blank" rel="noopener">{t("In una scheda", "In a tab")}</a>
+                                <button id="viewer-close" title=t("Chiudi", "Close") on:click=move |_| viewing.set(None)>"✕"</button></span></h2>
+                            <iframe src=address title=name.clone() sandbox=""></iframe>
+                        </div>
+                    </div>
+                }
+            })}
             <Matrix database=database open=matrix/>
             {answer_or_command}
             {more}

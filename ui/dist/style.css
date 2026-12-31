@@ -192,4 +192,9 @@ textarea.dk-input[readonly]{font:12px/1.4 ui-monospace,Menlo,monospace}
 .dk-head{display:flex;gap:10px}
 .dk-dialog{max-height:85vh;overflow:auto;width:min(34rem,92vw)}
 .dk-dialog h2{display:flex;justify-content:space-between;gap:12px}
+.viewer{width:min(92vw,1100px);height:86vh;display:flex;flex-direction:column}
+.viewer h2{display:flex;justify-content:space-between;gap:16px;align-items:center}
+.viewer h2 span{display:flex;gap:12px;align-items:center;font-size:13px;font-weight:400}
+.viewer iframe{flex:1;border:1px solid var(--border);border-radius:5px;background:#fff}
+.leaf button.grow{text-align:left}
 .dialog label.tick{display:flex;justify-content:flex-start;gap:8px}

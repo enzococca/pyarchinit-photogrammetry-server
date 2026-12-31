@@ -65,6 +65,20 @@ pub struct Status {
     #[serde(default)]
     pub undo: bool,
     pub sam: Option<Sam>,
+    pub contours: Option<Contours>,
+}
+
+/// The contour lines computed last.
+#[derive(Clone, Deserialize, PartialEq)]
+pub struct Contours {
+    pub lines: Vec<Contour>,
+}
+
+#[derive(Clone, Deserialize, PartialEq)]
+pub struct Contour {
+    pub z: f64,
+    pub index: bool,
+    pub points: Vec<[f64; 2]>,
 }
 
 /// What SAM outlined last, and the clicks it was asked with.

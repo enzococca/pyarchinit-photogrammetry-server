@@ -370,3 +370,23 @@ async fn no_more_programs_than_room_and_the_busy_ones_stay() {
     assert_eq!(ask("a", r#"{"op":"show"}"#).await, StatusCode::OK);
     assert_eq!(ask("d", r#"{"op":"show"}"#).await, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn documents_are_shown_in_the_page_shut_in_a_sandbox() {
+    let s = server();
+    let folder = s.dir.path().join("work/tell/documents");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("report_1.html"), "<script>alert(1)</script>").unwrap();
+    std::fs::write(folder.join("contours_1.dxf"), "0").unwrap();
+    let id = s.store.verify("vera", PASSWORD).unwrap().id;
+    let cookie = format!("__Host-ppg_session={}", s.store.new_session(id).unwrap());
+    let get = |name: &str| Request::builder().uri(format!("/app/api/p/tell/show/{name}")).header(header::HOST, "ppg.example").header(header::COOKIE, cookie.clone()).body(Body::empty()).unwrap();
+    let shown = s.router.clone().oneshot(get("report_1.html")).await.unwrap();
+    assert_eq!(shown.status(), StatusCode::OK);
+    let policy = shown.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+    assert!(policy.starts_with("sandbox;") && policy.contains("default-src 'none'") && policy.contains("frame-ancestors 'self'") && !policy.contains("allow-"), "{policy}");
+    assert!(shown.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
+    assert!(shown.headers().get(header::CONTENT_DISPOSITION).is_none());
+    assert_eq!(s.router.clone().oneshot(get("contours_1.dxf")).await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(s.get("out", "/app/api/p/tell/show/report_1.html").await.0, StatusCode::NOT_FOUND);
+}

@@ -638,3 +638,12 @@ def test_sam_outlines_what_is_clicked_and_leaves_the_project_alone(project, tmp_
     step(ppg, "pa_create", site="S")
     pa = step(ppg, "pa_draw", area="1", us="7", tipo="US", points=found["ring"])["pyarchinit"]
     assert [p["us"] for p in pa["polygons"]] == ["7"]
+
+
+def test_contour_lines_are_given_to_the_plan(project, tmp_path):
+    ppg, _ = fresh(project, tmp_path)
+    assert run("status", ppg)[1][0]["contours"] is None
+    status = step(ppg, "contours", interval=0.02, format="dxf")
+    found = status["contours"]
+    assert found["lines"] and {"z", "index", "points"} <= set(found["lines"][0]) and len(found["lines"][0]["points"]) > 1
+    assert any(d.startswith("contours_") for d in status["documents"])

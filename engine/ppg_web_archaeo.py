@@ -340,6 +340,20 @@ def contours(chunk, root: Path, v: dict) -> None:
 
     lines = trace(_dem(chunk), v["interval"])
     export_contours(lines, _fresh(root / "documents", "contours", "." + v["format"]), crs=chunk.crs)
+    # the same lines for the plan of the page; a very fine drawing is thinned to what a browser holds
+    every = 1 + sum(len(c["coords"]) for c in lines) // 150_000
+    shown = [{"z": c["elevation"], "index": bool(c["index"]),
+              "points": [[round(float(x), 3), round(float(y), 3)] for x, y in [*c["coords"][:-1:every], c["coords"][-1]]]}
+             for c in lines]
+    (root / "contours.json").write_text(json.dumps({"chunk": chunk.key, "frame": frame(chunk), "lines": shown}))
+
+
+def current_contours(chunk, root: Path) -> dict | None:
+    about = root / "contours.json"
+    if not about.is_file():
+        return None
+    found = json.loads(about.read_text())
+    return found if found.get("chunk") == chunk.key and found.get("frame") == frame(chunk) else None
 
 
 def tin(chunk, root: Path, v: dict, progress) -> None:
