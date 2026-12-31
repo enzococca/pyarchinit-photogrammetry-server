@@ -12,6 +12,7 @@ use web_sys::wasm_bindgen::JsCast;
 
 use crate::api::{fetch, italian, refusal, t, Command, Job, Marker, Project};
 use crate::photo::{markers_over, Canvas, Tool};
+use crate::desk::{Desk, DeskPanel};
 use crate::plan::PlanView;
 use crate::units::{Matrix, Units};
 use crate::layers::Layers;
@@ -92,6 +93,9 @@ pub fn Workspace(slug: String) -> impl IntoView {
     let imports = RwSignal::new(None::<Vec<String>>);
     let gis = RwSignal::new(false);
     let matrix = RwSignal::new(false);
+    // the plugins' windows, for who may have them
+    let windows = RwSignal::new(false);
+    let right = RwSignal::new(stored("ppg.right", 440.0));
     // what this server and this user have beyond the steps
     let extras = RwSignal::new((false, false, false));
     let plugins = RwSignal::new(None::<Vec<(String, String)>>);
@@ -131,6 +135,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
     spawn_local(async move {
         if let Ok(me) = fetch::<Value>("/app/api/me").await {
             extras.set((me["plugins"] == true, me["assistant"] == true, me["import"] == true));
+            windows.set(me["desk"] == true);
         }
     });
     let alive = StoredValue::new(true);
@@ -555,10 +560,17 @@ pub fn Workspace(slug: String) -> impl IntoView {
     });
     on_cleanup(move || escape.remove());
 
+    let desk = Desk::new(base.get_value(), note, Callback::new(move |()| reload()));
+    let drawn = Callback::new(move |points: Option<Vec<[f64; 2]>>| desk.send(json!({"op": "drawn", "points": points})));
+    Effect::new(move |_| {
+        if desk.asked().get().is_some() {
+            tab.set(Tab::Draw);
+        }
+    });
     let plan = Memo::new(move |_| project.with(|p| p.as_ref().and_then(|p| p.status.plan.map(|plan| (plan, p.view)))));
     let draw_area = move || match plan.get() {
         Some((plan, version)) => view! {
-            <PlanView url=format!("{}/plan.png?v={version}", base.get_value()) plan=plan database=database free=free hidden=hidden locked=locked sam=sam run=command note=note/>
+            <PlanView url=format!("{}/plan.png?v={version}", base.get_value()) plan=plan database=database free=free hidden=hidden locked=locked sam=sam asked=desk.asked() drawn=drawn run=command note=note/>
         }.into_any(),
         None => view! { <div class="stage">{empty("ortho", t("Per disegnare serve un DEM o un'ortofoto.", "A DEM or an orthomosaic is needed to draw on."))}</div> }.into_any(),
     };
@@ -772,7 +784,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
     };
 
     view! {
-        <div class="app" style=move || format!("--left:{}px;--dock:{}px", left.get(), dock.get())>
+        <div class="app" class:with-desk=move || desk.open.get() style=move || format!("--left:{}px;--dock:{}px;--right:{}px", left.get(), dock.get(), right.get())>
             <header class="top">
                 <a href="#" title=t("Tutti i progetti", "All projects")><Icon name="projects" colour="amber"/></a>
                 <span class="name">{move || project.with(|p| p.as_ref().map(|p| p.title.clone()))}</span>
@@ -817,6 +829,12 @@ pub fn Workspace(slug: String) -> impl IntoView {
                     <Icon name="import" colour="indigo"/><span class="word">"Report"</span></button>
                 <Show when=move || extras.get().0>
                     <button id="plugins" title=t("Plugin e comandi di PPG", "Plugins and PPG commands") disabled=move || running.get() on:click=open_plugins><Icon name="chunk" colour="violet"/><span class="word">{t("Comandi", "Commands")}</span></button>
+                </Show>
+                <Show when=move || windows.get()>
+                    <button id="desk" title=t("Le finestre dei plugin", "The plugins' windows") aria-pressed=move || desk.open.get().to_string() on:click=move |_| {
+                        desk.open.update(|o| *o = !*o);
+                        if desk.open.get_untracked() { desk.send(json!({"op": "show"})); }
+                    }><Icon name="chunk" colour="violet"/><span class="word">"Plugin"</span></button>
                 </Show>
                 <Show when=move || extras.get().1 && editor.get()>
                     <button id="assistant" title=t("Assistente", "Assistant") on:click=move |_| { plugins.set(None); asking.set(true); }>
@@ -891,6 +909,10 @@ pub fn Workspace(slug: String) -> impl IntoView {
                     <pre>{move || job.with(|j| j.log.join("\n"))}</pre>
                 </div>
             </section>
+            <Show when=move || desk.open.get()>
+                <Split name="ppg.right" size=right vertical=true usual=440.0 reverse=true/>
+                <DeskPanel desk=desk/>
+            </Show>
             <footer class="status" aria-live="polite">{status_line}</footer>
             {dialog_view}
             <Matrix database=database open=matrix/>

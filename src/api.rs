@@ -50,6 +50,7 @@ pub(crate) fn routes() -> Router<Arc<App>> {
         .route("/app/api/plugins/{name}/form", get(plugin_form))
         .route("/app/api/p/{slug}/plugin", post(plugin))
         .route("/app/api/p/{slug}/ask", post(ask))
+        .route("/app/api/p/{slug}/desk", post(desk))
         .route("/app/api/p/{slug}/database", get(database).put(put_database).layer(DefaultBodyLimit::disable()))
         .route("/app/view/{slug}/", get(crate::web::view_file))
         .route("/app/view/{slug}/{*path}", get(crate::web::view_file))
@@ -90,6 +91,7 @@ async fn me(State(app): Shared, headers: HeaderMap) -> Answer<Json<Value>> {
         "plugins": user.admin && app.config.plugin_commands,
         "assistant": app.config.assistant.is_some(),
         "import": user.admin && app.config.import_folder.is_some(),
+        "desk": user.admin && app.desks.is_some(),
     })))
 }
 
@@ -385,6 +387,18 @@ async fn put_database(State(app): Shared, Path(slug): Path<String>, headers: Hea
 fn plugin_user(app: &App, headers: &HeaderMap) -> Answer<()> {
     let user = user(app, headers)?;
     (user.admin && app.config.plugin_commands).then_some(()).ok_or(StatusCode::NOT_FOUND)
+}
+
+/// One thing done on a plugin's window of the desktop program, and what it shows then.
+async fn desk(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap, Json(request): Json<Value>) -> Answer<Json<Value>> {
+    let desks = app.desks.clone().filter(|_| user(&app, &headers).is_ok_and(|u| u.admin)).ok_or(StatusCode::NOT_FOUND)?;
+    app.store.project(&slug).ok_or(StatusCode::NOT_FOUND)?;
+    if app.jobs.busy(&slug) {
+        return Err(StatusCode::CONFLICT);
+    }
+    std::fs::create_dir_all(app.work_dir(&slug)).map_err(|_| StatusCode::INSUFFICIENT_STORAGE)?;
+    let answer = desks.ask(&slug, file(&app, &slug), &request).await.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(Json(answer))
 }
 
 async fn plugins(State(app): Shared, headers: HeaderMap) -> Answer<Json<Value>> {

@@ -27,7 +27,15 @@ pub fn toggle(name: &str, size: RwSignal<f64>, usual: f64) {
 
 /// `vertical`: the divider right of the left panels; otherwise the one above the photo strip.
 #[component]
-pub fn Split(name: &'static str, size: RwSignal<f64>, vertical: bool, usual: f64) -> impl IntoView {
+pub fn Split(
+    name: &'static str,
+    size: RwSignal<f64>,
+    vertical: bool,
+    usual: f64,
+    /// The panel is on the far side of the divider (right of it).
+    #[prop(optional)]
+    reverse: bool,
+) -> impl IntoView {
     let from = StoredValue::new(None::<(f64, f64)>);
     let limit = move |value: f64| {
         let window = web_sys::window();
@@ -39,7 +47,7 @@ pub fn Split(name: &'static str, size: RwSignal<f64>, vertical: bool, usual: f64
     };
     let at = move |e: &PointerEvent| if vertical { e.client_x() as f64 } else { e.client_y() as f64 };
     view! {
-        <div class=if vertical { "split across" } else { "split along" } role="separator" tabindex="0"
+        <div class=if reverse { "split far" } else if vertical { "split across" } else { "split along" } role="separator" tabindex="0"
             aria-orientation=if vertical { "vertical" } else { "horizontal" }
             aria-label=t("Trascina per ridimensionare, doppio clic per chiudere e riaprire", "Drag to resize, double-click to close and open")
             title=t("Trascina per ridimensionare, doppio clic per chiudere e riaprire", "Drag to resize, double-click to close and open")
@@ -53,7 +61,7 @@ pub fn Split(name: &'static str, size: RwSignal<f64>, vertical: bool, usual: f64
             }
             on:pointermove=move |e: PointerEvent| {
                 if let Some((start, was)) = from.get_value() {
-                    let moved = at(&e) - start;
+                    let moved = if reverse { start - at(&e) } else { at(&e) - start };
                     size.set(limit(if vertical { was + moved } else { was - moved }));
                 }
             }

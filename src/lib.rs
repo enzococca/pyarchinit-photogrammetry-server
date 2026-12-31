@@ -1,6 +1,7 @@
 mod api;
 mod look;
 mod ui;
+pub mod desk;
 pub mod jobs;
 pub mod store;
 pub mod web;

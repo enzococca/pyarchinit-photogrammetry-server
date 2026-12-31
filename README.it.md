@@ -44,6 +44,7 @@ calcolo alla volta.
 
 Due cose sono spente finché non le accendi:
 
+* `serve --desktop-panes CARTELLA`: gli amministratori hanno le finestre dei plugin, le stesse del desktop, dal programma eseguito senza schermo con i plugin installati in `CARTELLA` (copiali da un'installazione di PPG). Un pannello può scrivere file, installare componenti e usare la rete: chi lo usa può fare più o meno quello che farebbe una persona davanti a quella macchina. Non è un ambiente isolato.
 * `serve --plugin-commands`: gli amministratori eseguono i comandi `ppg` di un elenco scelto e quelli dei plugin, ciascuno come modulo. Gli argomenti
   nominano file del server: dallo solo a chi potrebbe comunque usare quella macchina.
 * `serve --assistant claude|openai|local`: i redattori interrogano l'assistente sul progetto; legge soltanto. La

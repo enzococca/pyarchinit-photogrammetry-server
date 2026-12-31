@@ -42,6 +42,7 @@ fn server_with(extras: bool) -> Server {
         plugin_commands: extras,
         assistant: extras.then(|| "local".to_string()),
         import_folder: extras.then(|| dir.path().to_path_buf()),
+        desktop_panes: extras.then(|| dir.path().join("plugins")),
     };
     Server { router: app(store.clone(), config), store, dir }
 }
@@ -301,4 +302,36 @@ async fn files_are_added_to_a_project_by_its_editors() {
     assert_eq!(put("edi", "base.obs", b"first").await, StatusCode::NO_CONTENT);
     assert_eq!(put("edi", "base.obs", b"second").await, StatusCode::CONFLICT);
     assert_eq!(std::fs::read(s.dir.path().join("work/tell/documents/base.obs")).unwrap(), b"first");
+}
+
+#[tokio::test]
+async fn plugin_windows_are_for_administrators_and_hold_the_project_while_they_compute() {
+    let off = server();
+    assert_eq!(off.post("root", "/app/api/p/tell/desk").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(off.get("root", "/app/api/me").await.1["desk"], false);
+    let s = server_with(true);
+    let ask = |who: &'static str, op: &'static str, origin: &'static str| {
+        let body = format!("{{\"op\":\"{op}\"}}").into_bytes();
+        s.send(who, "POST", "/app/api/p/tell/desk", "application/json", body, origin)
+    };
+    for who in ["edi", "vera", "out"] {
+        assert_eq!(ask(who, "show", ORIGIN).await.0, StatusCode::NOT_FOUND, "{who}");
+    }
+    assert_eq!(ask("root", "show", "https://evil.example").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(s.get("root", "/app/api/me").await.1["desk"], true);
+    let (status, answer) = ask("root", "show", ORIGIN).await;
+    assert_eq!((status, answer["got"]["op"].as_str()), (StatusCode::OK, Some("show")));
+    // a plugin computing: the engine does not write the same project meanwhile
+    assert_eq!(ask("root", "action", ORIGIN).await.0, StatusCode::OK);
+    assert_eq!(s.post("edi", "/app/api/p/tell/run/align").await.0, StatusCode::CONFLICT);
+    assert_eq!(ask("root", "show", ORIGIN).await.0, StatusCode::OK);
+    // left computing and never looked at again: the server looks, and lets the project go
+    assert_eq!(ask("root", "action", ORIGIN).await.0, StatusCode::OK);
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert_eq!(s.post("edi", "/app/api/p/tell/run/align").await.0, StatusCode::ACCEPTED);
+    s.finished("tell").await;
+    // and the other way round
+    assert_eq!(s.post("edi", "/app/api/p/tell/run/slow").await.0, StatusCode::ACCEPTED);
+    assert_eq!(ask("root", "show", ORIGIN).await.0, StatusCode::CONFLICT);
+    s.post("edi", "/app/api/p/tell/cancel").await;
 }

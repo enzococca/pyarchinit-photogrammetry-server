@@ -16,6 +16,7 @@ use axum::Router;
 use tower::ServiceExt;
 use tower_http::services::ServeDir;
 
+use crate::desk::Desks;
 use crate::jobs::Jobs;
 use crate::look::{PLAN, STYLE};
 use crate::store::{valid_name, Role, Store, User};
@@ -42,12 +43,15 @@ pub struct Config {
     pub assistant: Option<String>,
     /// The folder of this machine whose projects administrators may import; None: no import.
     pub import_folder: Option<PathBuf>,
+    /// The plugin folder for the desktop windows in the browser; None: no such windows.
+    pub desktop_panes: Option<PathBuf>,
 }
 
 pub(crate) struct App {
     pub(crate) store: Arc<Store>,
     pub(crate) config: Config,
     pub(crate) jobs: Arc<Jobs>,
+    pub(crate) desks: Option<Arc<Desks>>,
     failures: Mutex<HashMap<String, (u32, Instant)>>,
     hashing: tokio::sync::Semaphore,
     /// Held while a project's files are put in place or removed.
@@ -58,7 +62,12 @@ type Shared = State<Arc<App>>;
 
 pub fn app(store: Arc<Store>, config: Config) -> Router {
     let jobs = Jobs::new(config.python.clone(), config.engine.clone(), &config.data).expect("the data folder is writable");
-    let state = Arc::new(App { store, config, jobs: Arc::new(jobs), failures: Mutex::default(), hashing: tokio::sync::Semaphore::new(HASHING), sites: Default::default() });
+    let jobs = Arc::new(jobs);
+    let desks = config.desktop_panes.as_ref().map(|plugins| {
+        let script = config.engine.as_ref().map(|e| e.with_file_name("fake_desk.py"));
+        Desks::new(config.python.clone(), script, plugins.clone(), &config.data, jobs.clone()).expect("the data folder is writable")
+    });
+    let state = Arc::new(App { store, config, desks, jobs, failures: Mutex::default(), hashing: tokio::sync::Semaphore::new(HASHING), sites: Default::default() });
     Router::new()
         .merge(crate::api::routes())
         .merge(crate::ui::routes())
@@ -91,6 +100,12 @@ fn text_of<'a>(headers: &'a HeaderMap, name: header::HeaderName) -> &'a str {
 }
 
 impl App {
+    pub(crate) async fn close_desk(&self, slug: &str) {
+        if let Some(desks) = &self.desks {
+            desks.close(slug).await;
+        }
+    }
+
     /// `__Host-`: a script of a site cannot set a cookie of this name for one path to get in the way.
     fn cookie_name(&self) -> &'static str {
         if self.config.secure_cookies {
@@ -718,6 +733,7 @@ async fn new_project(State(app): Shared, headers: HeaderMap, Form(f): Form<NewPr
     if result.is_ok() {
         // nothing of an earlier project of this name
         app.jobs.forget(&f.slug).await;
+        app.close_desk(&f.slug).await;
         let _ = std::fs::remove_dir_all(app.site_dir(&f.slug));
         let _ = std::fs::remove_dir_all(app.work_dir(&f.slug));
         let _ = std::fs::remove_dir_all(app.view_dir(&f.slug));
@@ -731,6 +747,7 @@ async fn delete_project(State(app): Shared, Path(slug): Path<String>, headers: H
     let result = app.store.delete_project(&slug);
     if result.is_ok() && valid_name(&slug) {
         app.jobs.forget(&slug).await;
+        app.close_desk(&slug).await;
         let _ = std::fs::remove_dir_all(app.site_dir(&slug));
         let _ = std::fs::remove_dir_all(app.work_dir(&slug));
         let _ = std::fs::remove_dir_all(app.view_dir(&slug));

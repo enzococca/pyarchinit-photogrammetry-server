@@ -47,7 +47,7 @@ async fn asked_to_stop(cancel: &mut watch::Receiver<u8>, level: u8) {
 }
 
 /// The engine and what it started.
-fn kill_all(child: &mut tokio::process::Child) {
+pub(crate) fn kill_all(child: &mut tokio::process::Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
         // SAFETY: a signal to the group the engine leads; no memory is involved
@@ -63,6 +63,8 @@ pub struct Jobs {
     engine: PathBuf,
     turn: Arc<Semaphore>,
     jobs: Mutex<HashMap<String, Arc<Job>>>,
+    /// Projects a plugin's window is computing on: no job starts on them.
+    held: Mutex<std::collections::HashSet<String>>,
     /// What `status` last said of each project: asked again after every job.
     status: Mutex<HashMap<String, Value>>,
     /// One `status` process at a time: each takes as much memory as a small step.
@@ -89,6 +91,7 @@ impl Jobs {
             engine,
             turn: Arc::new(Semaphore::new(1)),
             jobs: Mutex::default(),
+            held: Mutex::default(),
             status: Mutex::default(),
             asking: Default::default(),
             schema: tokio::sync::OnceCell::new(),
@@ -168,6 +171,14 @@ impl Jobs {
         lock(&self.status).remove(slug);
     }
 
+    pub fn hold(&self, slug: &str, on: bool) {
+        if on {
+            lock(&self.held).insert(slug.into());
+        } else {
+            lock(&self.held).remove(slug);
+        }
+    }
+
     pub fn busy(&self, slug: &str) -> bool {
         self.state(slug).running
     }
@@ -176,7 +187,7 @@ impl Jobs {
     pub fn start(self: &Arc<Self>, slug: &str, name: &str, args: Vec<OsString>, input: String) -> bool {
         let job = {
             let mut jobs = lock(&self.jobs);
-            if jobs.get(slug).is_some_and(|j| lock(&j.state).running) {
+            if jobs.get(slug).is_some_and(|j| lock(&j.state).running) || lock(&self.held).contains(slug) {
                 return false;
             }
             let state = State { running: true, command: name.into(), ..State::default() };

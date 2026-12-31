@@ -29,5 +29,5 @@ command line offers it, with files added to the project. Those forms were genera
 | PyArchInit | part: SQLite (new or uploaded), US forms, relations, matrix, publish orthomosaic / DEM / model / units | PostgreSQL, config.cfg, all US fields, UT forms, spot heights |
 | QGIS / RustGIS | part: GeoPackage package, live GeoJSON of the units (one way) | two-way live link, styles project, elevation |
 | View: panels | part: workspace, reference, layers, PyArchInit, photos, log; resizable | sections, console, multispectral, thermal, GNSS, web, water, wall path |
-| Plugins | part: a form for each command, made from its own arguments (administrators) | their windows, panes and drawing tools (25 plugins) |
+| Plugins | with `--desktop-panes`, for administrators: the panes, menu commands and dialogs of the plugins as on the desktop (25 activate, 20 panes, 118 commands), drawing asked on the plan, the program's 2D view as a picture; also a form for each command | dragging and selecting on the 2D view, 3D view, drawing on elevations and sections; most functions of the panes not tried one by one |
 | Help | part: documentation links in the guides | diagnostics, updates |

@@ -19,6 +19,8 @@ enum Drawing {
     Move,
     BreakLine,
     Sam,
+    /// What a plugin asked to be drawn.
+    Plugin,
 }
 
 #[component]
@@ -32,6 +34,9 @@ pub fn PlanView(
     locked: Signal<bool>,
     /// What SAM found last.
     sam: Signal<Option<Sam>>,
+    /// The drawing a plugin waits for (kind, what it says), and where it goes (None: given up).
+    asked: Signal<Option<(String, String)>>,
+    drawn: Callback<Option<Vec<[f64; 2]>>>,
     run: Callback<(&'static str, Value)>,
     note: RwSignal<String>,
 ) -> impl IntoView {
@@ -41,13 +46,24 @@ pub fn PlanView(
     let title = StoredValue::new(String::new());
     let line_kind = StoredValue::new("breakline".to_string());
     // SAM: the clicks asked with (world, 1 adds and 0 takes away), and whether the next one takes away
-    let asked = RwSignal::new((Vec::<[f64; 2]>::new(), String::new()));
+    let prompts = RwSignal::new((Vec::<[f64; 2]>::new(), String::new()));
     let removing = RwSignal::new(false);
     let seen = StoredValue::new([0.0_f64; 4]);
     let around = StoredValue::new(None::<[[f64; 2]; 2]>);
+    // a plugin asks for a drawing: the tool is taken up, and put down when it stops asking
+    Effect::new(move |_| {
+        let wanted = asked.get();
+        if wanted.is_some() {
+            points.set(Vec::new());
+            drawing.set(Drawing::Plugin);
+        } else if drawing.get_untracked() == Drawing::Plugin {
+            points.set(Vec::new());
+            drawing.set(Drawing::Nothing);
+        }
+    });
     // what was found is shown only for the clicks as they are now
     let found = move || {
-        let (points, labels) = asked.get();
+        let (points, labels) = prompts.get();
         sam.get().filter(|s| {
             !points.is_empty() && s.labels.starts_with(&labels) && s.prompts.len() == points.len().max(2)
                 && points.iter().zip(&s.prompts).all(|(a, b)| (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6)
@@ -55,7 +71,7 @@ pub fn PlanView(
     };
     // ask SAM with the clicks there are; a single one goes twice, a command takes at least two points
     let outline = move || {
-        let (mut points, mut labels) = asked.get_untracked();
+        let (mut points, mut labels) = prompts.get_untracked();
         if points.len() == 1 {
             points.push(points[0]);
             labels.push_str(&labels.clone());
@@ -68,11 +84,14 @@ pub fn PlanView(
     // the vertex being moved: whose it is, its shape, which one
     let held = StoredValue::new(None::<(Option<i64>, String, Vec<[f64; 2]>, usize)>);
     let start = move |what: Drawing| {
+        if drawing.get_untracked() == Drawing::Plugin {
+            drawn.run(None);
+        }
         unit.set_value(("1".to_string(), String::new(), "US".to_string())); // as the fields show
         title.set_value(String::new());
         held.set_value(None);
         points.set(Vec::new());
-        asked.set((Vec::new(), String::new()));
+        prompts.set((Vec::new(), String::new()));
         around.set_value(None);
         removing.set(false);
         line_kind.set_value("breakline".to_string());
@@ -105,7 +124,7 @@ pub fn PlanView(
             }
             let at = plan.world(px, py);
             let add = !removing.get_untracked();
-            if !add && asked.with_untracked(|a| a.0.is_empty()) {
+            if !add && prompts.with_untracked(|a| a.0.is_empty()) {
                 note.set(t("Prima clicca sull'oggetto da prendere.", "Click the object to take first.").into());
                 return;
             }
@@ -114,7 +133,7 @@ pub fn PlanView(
             let (a, b) = (plan.world(x0, y0), plan.world(x1, y1));
             let was = around.get_value().unwrap_or([[a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]]);
             around.set_value(Some([[was[0][0].min(at[0]), was[0][1].min(at[1])], [was[1][0].max(at[0]), was[1][1].max(at[1])]]));
-            asked.update(|a| {
+            prompts.update(|a| {
                 a.0.push(at);
                 a.1.push(if add { '1' } else { '0' });
             });
@@ -145,6 +164,11 @@ pub fn PlanView(
         points.update(|p| p.push(plan.world(px, py)));
         let n = points.with_untracked(Vec::len);
         match drawing.get_untracked() {
+            Drawing::Plugin if asked.get_untracked().is_some_and(|a| a.0 == "point") => {
+                drawn.run(Some(points.get_untracked()));
+                drawing.set(Drawing::Nothing);
+                points.set(Vec::new());
+            }
             Drawing::Section if n == 2 => {
                 run.run(("section", json!({"points": points.get_untracked()})));
                 start(Drawing::Nothing);
@@ -189,7 +213,7 @@ pub fn PlanView(
         if locked.get_untracked() {
             return;
         }
-        asked.update(|a| {
+        prompts.update(|a| {
             a.0.pop();
             a.1.pop();
         });
@@ -211,6 +235,17 @@ pub fn PlanView(
             _ => run.run(("crop", json!({"points": drawn, "what": what}))),
         }
         start(Drawing::Nothing);
+    };
+    let give = move |_| {
+        let made = points.get_untracked();
+        let needed = if asked.get_untracked().is_some_and(|a| a.0 == "line") { 2 } else { 3 };
+        if made.len() < needed {
+            note.set(t("Servono più punti.", "More points are needed.").into());
+            return;
+        }
+        drawn.run(Some(made));
+        drawing.set(Drawing::Nothing);
+        points.set(Vec::new());
     };
     let overlay = Callback::new(move |k: f64| {
         let path = move |world: &[[f64; 2]]| {
@@ -260,7 +295,7 @@ pub fn PlanView(
             }
         }).collect_view();
         let draft = points.get();
-        let (clicks, labels) = asked.get();
+        let (clicks, labels) = prompts.get();
         let outline = found().map(|s| view! { <polygon points=path(&s.ring) fill="#00e5ff" fill-opacity="0.25" stroke="#00e5ff" stroke-width=2.0 * k></polygon> });
         let prompts = clicks.iter().zip(labels.chars()).map(|(w, l)| {
             let (x, y) = plan.pixel(*w);
@@ -291,6 +326,7 @@ pub fn PlanView(
             <span class="grow dim">{move || match drawing.get() {
                 Drawing::Nothing => t("Trascina per spostare, rotella per lo zoom.", "Drag to move, wheel to zoom."),
                 Drawing::Unit => t("Clicca i vertici, poi Salva.", "Click the corners, then Save."),
+                Drawing::Plugin => t("Il plugin aspetta un disegno: clicca, poi Salva.", "The plugin waits for a drawing: click, then Save."),
                 Drawing::Section => t("Clicca i due estremi della sezione.", "Click the two ends of the section."),
                 Drawing::Line | Drawing::Polygon => t("Clicca i vertici, poi Salva.", "Click the vertices, then Save."),
                 Drawing::Point => t("Clicca il punto.", "Click the point."),
@@ -308,6 +344,10 @@ pub fn PlanView(
             <Show when=move || drawing.get() == Drawing::Unit>
                 <button class="plain" on:click=move |_| points.update(|p| { p.pop(); })>{t("Indietro", "Back")}</button>
                 <button class="primary" id="unit-save" on:click=save>{t("Salva", "Save")}</button>
+            </Show>
+            <Show when=move || drawing.get() == Drawing::Plugin>
+                <b>{move || asked.get().map(|a| a.1).unwrap_or_default()}</b>
+                <button class="primary" id="plugin-save" on:click=give>{t("Salva", "Save")}</button>
             </Show>
             <Show when=move || drawing.get() == Drawing::Sam>
                 <label class="tick"><input type="checkbox" id="sam-remove" prop:checked=move || removing.get() on:change=move |e| removing.set(event_target_checked(&e))/>{t("Il clic toglie", "A click takes away")}</label>

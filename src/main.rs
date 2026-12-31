@@ -54,6 +54,10 @@ enum Command {
         /// Administrators may import into a project the PPG, Metashape and WebODM projects found in this folder.
         #[arg(long)]
         import_folder: Option<PathBuf>,
+        /// Administrators get the plugins' windows of the desktop program, with the plugins of this folder.
+        /// Who uses them can do about what a person at this machine could.
+        #[arg(long)]
+        desktop_panes: Option<PathBuf>,
     },
 }
 
@@ -98,8 +102,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             println!("administrator {name} ready");
         }
-        Command::Serve { listen, insecure_cookies, python, plugin_commands, assistant, import_folder } => {
-            let router = app(Arc::new(store), Config { data: args.data, secure_cookies: !insecure_cookies, python, engine: None, plugin_commands, assistant, import_folder });
+        Command::Serve { listen, insecure_cookies, python, plugin_commands, assistant, import_folder, desktop_panes } => {
+            let router = app(Arc::new(store), Config { data: args.data, secure_cookies: !insecure_cookies, python, engine: None, plugin_commands, assistant, import_folder, desktop_panes });
             let listener = tokio::net::TcpListener::bind(listen).await?;
             println!("PPG web on http://{listen}");
             if !insecure_cookies {
