@@ -21,11 +21,14 @@ person at the desktop on that machine. So:
 
 - off unless the server is started with `--desktop-panes DIR` (the plugin folder of the server);
 - administrators only;
-- file choosers show the project folder only;
-- no system keychain (no service keys of the machine's user), preferences and plugin data kept in the
-  server's data folder.
+- file choosers show the project folder only; they never write over the project, never through a link, and ask
+  before replacing a file;
+- no system keychain and no keys or tokens of the server's environment; the program's preferences and the
+  plugins' data are in the server's data folder (one for all projects).
 
-This is not a sandbox: a path typed in a text field is not checked.
+This is not a sandbox: a path typed in a text field is not checked, the plugins run as the server's user, a
+plugin that opens its own preferences gets that user's, and what the program downloads for itself (SAM and
+other environments) is in that user's application folder.
 
 ## Not covered
 

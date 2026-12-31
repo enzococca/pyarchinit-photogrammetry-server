@@ -23,6 +23,9 @@ def _environment(data: Path, plugins: Path, project: Path) -> None:
                       # no key of the machine's user
                       PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring")
     os.environ.setdefault("PPG_LANG", "it")
+    # the server's own keys are not the plugins'
+    for name in [n for n in os.environ if any(w in n.upper() for w in ("API_KEY", "TOKEN", "SECRET", "PASSWORD"))]:
+        del os.environ[name]
 
 
 class Desk:
@@ -41,20 +44,40 @@ class Desk:
         # layout items once looked at: PySide makes the wrapper of their widget depend on theirs, and one
         # collected takes away the widget's (the plugin's own reference too)
         self.kept: dict[int, object] = {}
-        _confine(self.project.parent)
+        _confine(self.project)
 
         import pyarchinit_photogrammetry as ppg
         from pyarchinit_photogrammetry.gui.main_window import MainWindow
+        from pyarchinit_photogrammetry.plugins.api import Context
 
         self.ppg = ppg
+        # the plugins' settings and data in the server's data folder, not beside the plugins
+        made, kept = Context.__init__, data.parent / "+plugins"  # no project can have this name
+
+        def context(this, name, folder, *args, **kwargs):
+            made(this, name, kept / name, *args, **kwargs)
+
+        Context.__init__ = context
+        # what the file holds is what this program last read or wrote: anything else was written by the engine
+        self.seen = None
+        write = ppg.Document.save
+
+        def save(doc, *args, **kwargs):
+            out = write(doc, *args, **kwargs)
+            if doc.path and Path(doc.path).resolve() == self.project:
+                self.seen = self.project.stat().st_mtime_ns
+            return out
+
+        ppg.Document.save = save
         if not self.project.exists():
             doc = ppg.Document()
             doc.add_chunk("Chunk 1")
             doc.save(self.project)
+        opened = self.project.stat().st_mtime_ns
         self.window = MainWindow(ppg.Document.open(self.project), autoconnect=False, check_updates=False)
         self.window.request_geometry = self._request_geometry
         self.window.show()
-        self.seen = self.project.stat().st_mtime_ns
+        self.seen = opened
         self.connect()
 
     def connect(self) -> None:
@@ -91,15 +114,24 @@ class Desk:
     def reload(self) -> None:
         """The engine works on the same file: what it wrote is shown."""
         self.connect()
-        if self.project.exists() and self.project.stat().st_mtime_ns != self.seen and not self.window.runner.busy:
-            self.seen = self.project.stat().st_mtime_ns
-            self.window.set_document(self.ppg.Document.open(self.project))
+        if not self.project.exists() or self.window.runner.busy:
+            return
+        written = self.project.stat().st_mtime_ns
+        if written != self.seen:
+            doc = self.ppg.Document.open(self.project)  # one that cannot be read is left as it is
+            self.window.set_document(doc)
+            self.window.setWindowModified(False)
+            self.seen = written
 
     def save(self) -> None:
-        if self.window.isWindowModified() and not self.window.runner.busy:
-            self.window._save_step()
-        if self.project.exists():
-            self.seen = self.project.stat().st_mtime_ns
+        """What a plugin changed, unless someone else wrote the file meanwhile: theirs is then read at the next
+        request."""
+        if not self.window.isWindowModified() or self.window.runner.busy:
+            return
+        if self.project.exists() and self.project.stat().st_mtime_ns != self.seen:
+            return
+        if self.window._save_step():
+            self.window.setWindowModified(False)
 
     # ------------------------------------------------------------------ what there is
     def panes(self) -> list:
@@ -225,7 +257,8 @@ class Desk:
             return self.node(w, "combo", items=[w.itemText(i) for i in range(w.count())], value=w.currentIndex(),
                              text=w.currentText(), editable=w.isEditable())
         if isinstance(w, (Q.QSpinBox, Q.QDoubleSpinBox)):
-            return self.node(w, "spin", value=w.value(), min=w.minimum(), max=w.maximum(), step=w.singleStep(),
+            return self.node(w, "spin", value=_finite(w.value()), min=_finite(w.minimum()), max=_finite(w.maximum()),
+                             step=_finite(w.singleStep()),
                              suffix=w.suffix(), prefix=w.prefix(), special=w.specialValueText(),
                              decimals=w.decimals() if isinstance(w, Q.QDoubleSpinBox) else 0)
         if isinstance(w, Q.QAbstractSpinBox):  # dates and times
@@ -386,6 +419,11 @@ def _png(pixmap) -> str:
     return "data:image/png;base64," + base64.b64encode(bytes(data)).decode()
 
 
+def _finite(number):
+    """JSON has no infinity."""
+    return number if -1e308 < number < 1e308 else (1e308 if number > 0 else -1e308 if number < 0 else 0)
+
+
 def _checked(state) -> bool:
     from PySide6.QtCore import Qt
 
@@ -488,22 +526,36 @@ def _use(w, op: str, request: dict, items: dict) -> None:
         raise ValueError("that control cannot do this")
 
 
-def _confine(root: Path) -> None:
-    """The choosers of files show the project's folder and nothing else; links are not opened on the server."""
+def _confine(project: Path) -> None:
+    """The choosers of files show the project's folder and nothing else; links are not opened on the server.
+    The photos of an imported project are links: they can be read, never written through."""
     from PySide6 import QtWidgets as Q
-    from PySide6.QtCore import Qt
     from PySide6.QtGui import QDesktopServices
 
-    def inside(path: Path) -> bool:
-        return path.resolve().is_relative_to(root)
+    root = project.parent
+    own = (project.name, project.name + ".files")
+
+    def under(typed: str) -> Path | None:
+        path = Path(os.path.normpath(root / typed))
+        return path if path != root and path.is_relative_to(root) else None
+
+    def writable(path: Path) -> bool:
+        steps = path.relative_to(root).parts
+        return steps[0] not in own and not any(root.joinpath(*steps[:k]).is_symlink() for k in range(1, len(steps) + 1))
+
+    def walk(folders: bool) -> list[str]:
+        found = []
+        for p in root.rglob("*"):
+            parts = p.relative_to(root).parts
+            if (p.is_dir() if folders else p.is_file()) and parts[0] != project.name and not any(x.startswith(".") for x in parts):
+                found.append("/".join(parts))
+        return sorted(found)[:2000]
 
     def files() -> list[str]:
-        return sorted(p.relative_to(root).as_posix() for p in root.rglob("*")
-                      if p.is_file() and not any(x.startswith(".") for x in p.relative_to(root).parts))[:2000]
+        return walk(False)
 
     def folders() -> list[str]:
-        return ["."] + sorted(p.relative_to(root).as_posix() for p in root.rglob("*")
-                              if p.is_dir() and not any(x.startswith(".") for x in p.relative_to(root).parts))[:500]
+        return ["."] + walk(True)
 
     def choose(parent, title, listed, several=False, name=None) -> list[str]:
         dialog = Q.QDialog(parent)
@@ -529,8 +581,17 @@ def _confine(root: Path) -> None:
         layout.addLayout(row)
         if not dialog.exec():
             return []
-        picked = [typed.text()] if name is not None else [i.text() for i in shown.selectedItems()]
-        return [str(root / p) for p in picked if p and inside(root / p)]
+        if name is None:
+            picked = [under(i.text()) if i.text() != "." else root for i in shown.selectedItems()]
+            return [str(p) for p in picked if p]
+        path = under(typed.text()) if typed.text() else None
+        if path is None or not writable(path):
+            return []
+        if path.exists():
+            yes, no = Q.QMessageBox.StandardButton.Yes, Q.QMessageBox.StandardButton.No
+            if Q.QMessageBox.question(parent, "File", f"{typed.text()} esiste già. Sostituirlo?", yes | no, no) != yes:
+                return []
+        return [str(path)]
 
     def one(made):
         return (made[0] if made else "", "")
@@ -548,7 +609,6 @@ def _confine(root: Path) -> None:
 
     Q.QFileDialog.exec = refused
     QDesktopServices.openUrl = staticmethod(lambda url: False)
-    del Qt
 
 
 def main(argv) -> int:
@@ -576,10 +636,11 @@ def main(argv) -> int:
         try:
             desk.save()
             state = desk.state(pane) if not problem else {"ok": False, "message": problem}
+            line = json.dumps(state, allow_nan=False)
         except Exception as error:
             traceback.print_exc()
-            state = {"ok": False, "message": str(error) or type(error).__name__}
-        out.write(json.dumps(state) + "\n")
+            line = json.dumps({"ok": False, "message": str(error) or type(error).__name__})
+        out.write(line + "\n")
         out.flush()
 
     def handle(line):

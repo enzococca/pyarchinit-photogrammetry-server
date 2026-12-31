@@ -102,7 +102,7 @@ fn text_of<'a>(headers: &'a HeaderMap, name: header::HeaderName) -> &'a str {
 impl App {
     pub(crate) async fn close_desk(&self, slug: &str) {
         if let Some(desks) = &self.desks {
-            desks.close(slug).await;
+            desks.forget(slug).await;
         }
     }
 

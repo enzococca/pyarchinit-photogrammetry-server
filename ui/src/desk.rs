@@ -181,7 +181,7 @@ fn draw(desk: Desk, node: &Value) -> AnyView {
                 view! { <option value=k.to_string() selected=k as i64 == chosen>{text(item)}</option> }
             }).collect_view();
             if node["editable"] == true {
-                view! { <input class="dk-input" title=tip disabled=off value=caption on:change=move |e| set(json!(event_target_value(&e)))/> }.into_any()
+                view! { <input class="dk-input" title=tip disabled=off prop:value=caption on:change=move |e| set(json!(event_target_value(&e)))/> }.into_any()
             } else {
                 view! {
                     <select title=tip disabled=off on:change=move |e| {
@@ -197,7 +197,7 @@ fn draw(desk: Desk, node: &Value) -> AnyView {
             let special = if number("value") == number("min") { text(&node["special"]) } else { String::new() };
             view! {
                 <span class="dk-spin" title=tip>{text(&node["prefix"])}
-                    <input type="number" disabled=off value=shown min=number("min").to_string() max=number("max").to_string() step=number("step").to_string()
+                    <input type="number" disabled=off prop:value=shown min=number("min").to_string() max=number("max").to_string() step=number("step").to_string()
                         on:change=move |e| { if let Ok(v) = event_target_value(&e).replace(',', ".").parse::<f64>() { set(json!(v)) } }/>
                     {text(&node["suffix"])}<i class="dim">{special}</i></span>
             }.into_any()
@@ -205,7 +205,7 @@ fn draw(desk: Desk, node: &Value) -> AnyView {
         "edit" => {
             let kind = if node["secret"] == true { "password" } else { "text" };
             view! {
-                <input class="dk-input" type=kind title=tip disabled=off readonly=node["readonly"] == true value=text(&node["value"])
+                <input class="dk-input" type=kind title=tip disabled=off readonly=node["readonly"] == true prop:value=text(&node["value"])
                     placeholder=text(&node["hint"]) on:change=move |e| set(json!(event_target_value(&e)))/>
             }.into_any()
         }
@@ -214,7 +214,7 @@ fn draw(desk: Desk, node: &Value) -> AnyView {
                 prop:value=text(&node["value"]) on:change=move |e| set(json!(event_target_value(&e)))></textarea>
         }.into_any(),
         "slider" => view! {
-            <input type="range" title=tip disabled=off value=node["value"].to_string() min=node["min"].to_string() max=node["max"].to_string()
+            <input type="range" title=tip disabled=off prop:value=node["value"].to_string() min=node["min"].to_string() max=node["max"].to_string()
                 on:change=move |e| { if let Ok(v) = event_target_value(&e).parse::<i64>() { set(json!(v)) } }/>
         }.into_any(),
         "progress" => match node["value"].as_f64() {
@@ -289,7 +289,7 @@ fn table(desk: Desk, node: &Value) -> AnyView {
             });
             if cell["edit"] == true {
                 let n = n.clone();
-                return view! { <td>{tick}<input class="dk-cell" value=text(&cell["text"])
+                return view! { <td>{tick}<input class="dk-cell" prop:value=text(&cell["text"])
                     on:change=move |e| desk.send(json!({"op": "cell", "n": n, "row": row, "col": col, "v": event_target_value(&e)}))/></td> }.into_any();
             }
             view! { <td>{tick}{text(&cell["text"])}</td> }.into_any()

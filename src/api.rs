@@ -13,6 +13,7 @@ use tokio::io::AsyncWriteExt;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
+use crate::desk::Refusal;
 use crate::store::{Role, User};
 use crate::web::App;
 
@@ -393,12 +394,15 @@ fn plugin_user(app: &App, headers: &HeaderMap) -> Answer<()> {
 async fn desk(State(app): Shared, Path(slug): Path<String>, headers: HeaderMap, Json(request): Json<Value>) -> Answer<Json<Value>> {
     let desks = app.desks.clone().filter(|_| user(&app, &headers).is_ok_and(|u| u.admin)).ok_or(StatusCode::NOT_FOUND)?;
     app.store.project(&slug).ok_or(StatusCode::NOT_FOUND)?;
-    if app.jobs.busy(&slug) {
-        return Err(StatusCode::CONFLICT);
-    }
     std::fs::create_dir_all(app.work_dir(&slug)).map_err(|_| StatusCode::INSUFFICIENT_STORAGE)?;
-    let answer = desks.ask(&slug, file(&app, &slug), &request).await.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    Ok(Json(answer))
+    // a task of its own: a page reloaded or closed must not leave the program half way through a request
+    let project = file(&app, &slug);
+    let asked = tokio::spawn(async move { desks.ask(&slug, project, &request).await });
+    match asked.await {
+        Ok(Ok(answer)) => Ok(Json(answer)),
+        Ok(Err(Refusal::Running | Refusal::Full)) => Err(StatusCode::CONFLICT),
+        _ => Err(StatusCode::SERVICE_UNAVAILABLE),
+    }
 }
 
 async fn plugins(State(app): Shared, headers: HeaderMap) -> Answer<Json<Value>> {

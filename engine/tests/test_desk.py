@@ -11,10 +11,11 @@ import pytest
 DESK = Path(__file__).parent.parent / "ppg_web_desk.py"
 
 PLUGIN = '''
+import os
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QLabel, QLineEdit, QMessageBox,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QLabel, QLineEdit, QMessageBox,
                                QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QWidget)
 from pyarchinit_photogrammetry.plugins.api import Plugin
 
@@ -45,6 +46,23 @@ class Fake(Plugin):
         def ask():
             yes = QMessageBox.question(pane, "Domanda", "Procedo?")
             said.setText("si" if yes == QMessageBox.StandardButton.Yes else "no")
+
+        def pick_and_save():
+            path, _ = QFileDialog.getSaveFileName(pane, "Salva", "x.csv")
+            if path:
+                Path(path).write_text("nuovo")
+            said.setText(Path(path).name if path else "annullato")
+
+        def where():
+            said.setText(f"{context.data_dir} {os.environ.get('ROBOFLOW_API_KEY')}")
+
+        endless = QDoubleSpinBox()
+        endless.setRange(float("-inf"), float("inf"))
+        form.addRow("Senza limiti", endless)
+        for text, function in (("Salva file", pick_and_save), ("Dove", where)):
+            button = QPushButton(text)
+            button.clicked.connect(function)
+            form.addRow(button)
 
         def draw():
             context.request_point(lambda xy: said.setText(f"{xy[0][0]:.1f} {xy[0][1]:.1f}"), hint="Un punto")
@@ -80,7 +98,8 @@ class Desk:
     def __init__(self, tmp: Path, plugins: Path, project: Path):
         self.process = subprocess.Popen(
             [sys.executable, str(DESK), str(project), "--plugins", str(plugins), "--data", str(tmp / "desk")],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=(tmp / "desk.log").open("w"), text=True)
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=(tmp / "desk.log").open("w"), text=True,
+            env={**os.environ, "ROBOFLOW_API_KEY": "of-the-server"})
         self.watch = threading.Timer(240, self.process.kill)
         self.watch.start()
 
@@ -134,7 +153,7 @@ def test_a_pane_is_described_used_and_the_project_saved(desk):
     assert find(view, "table")["headers"] == ["a", "b"] and find(view, "table")["rows"][0][1]["text"] == "y"
     d.ask("set", pane=pane["id"], n=find(view, "edit")["n"], v="Ada")
     d.ask("set", pane=pane["id"], n=find(view, "combo")["n"], v=1)
-    d.ask("set", pane=pane["id"], n=find(view, "spin")["n"], v=4)
+    d.ask("set", pane=pane["id"], n=next(n for n in nodes(view) if n.get("t") == "spin" and n["max"] < 1000)["n"], v=4)
     d.ask("set", pane=pane["id"], n=find(view, "check")["n"], v=True)
     after = d.ask("click", pane=pane["id"], n=find(view, "button", "Vai")["n"])
     assert "Ada due 4 True" in labels(after["view"])
@@ -195,3 +214,59 @@ def test_the_2d_view_of_the_program_is_a_picture(desk):
     assert d.ask("show")["panes"][0]["id"] == "view2d"
     view = d.ask("show", pane="view2d")["view"]
     assert view["t"] == "image" and view["src"].startswith("data:image/png;base64,") and view["press"]
+
+
+def opened(d):
+    pane = next(p for p in d.ask("show")["panes"] if p["title"] == "Pannello finto")["id"]
+    view = d.ask("show", pane=pane)["view"]
+    return pane, lambda text: d.ask("click", pane=pane, n=find(view, "button", text)["n"])
+
+
+def test_files_linked_into_the_project_can_be_chosen_and_it_is_not_overwritten(desk, tmp_path):
+    d, project = desk
+    (tmp_path / "outside.csv").write_text("originale")
+    (project.parent / "legato.csv").symlink_to(tmp_path / "outside.csv")
+    (project.parent / "vecchio.csv").write_text("vecchio")
+    pane, click = opened(d)
+
+    def choose(button, name, typed=False):
+        root = click(button)["dialogs"][0]["root"]
+        listed = find(root, "list")
+        assert project.name not in listed["items"]
+        if typed:
+            d.ask("set", pane=pane, n=find(root, "edit")["n"], v=name)
+        else:
+            d.ask("row", pane=pane, n=listed["n"], row=listed["items"].index(name))
+        return d.ask("click", pane=pane, n=find(root, "button", "OK")["n"])
+
+    assert "legato.csv" in labels(choose("File", "legato.csv")["view"])
+    # writing: never through a link, never on the project, and over another file only if confirmed
+    for name in ("legato.csv", project.name, "p.ppg.files/x.csv", "../fuori.csv"):
+        assert "annullato" in labels(choose("Salva file", name, typed=True)["view"]), name
+    assert (tmp_path / "outside.csv").read_text() == "originale"
+    asked = choose("Salva file", "vecchio.csv", typed=True)
+    (dialog,) = asked["dialogs"]
+    no = [n for n in nodes(dialog["root"]) if n.get("t") == "button"][-1]
+    assert "annullato" in labels(d.ask("click", pane=pane, n=no["n"])["view"])
+    assert (project.parent / "vecchio.csv").read_text() == "vecchio"
+
+
+def test_a_project_that_cannot_be_read_is_not_written_over(desk):
+    d, project = desk
+    pane, click = opened(d)
+    click("Vai")
+    after = project.stat().st_mtime_ns
+    d.ask("show", pane=pane)
+    assert project.stat().st_mtime_ns == after  # looking does not write
+    project.write_text("not a project")
+    d.process.stdin.write(json.dumps({"op": "show", "pane": pane}) + "\n")
+    d.process.stdin.flush()
+    assert not json.loads(d.process.stdout.readline())["ok"]
+    assert project.read_text() == "not a project"
+
+
+def test_nothing_of_the_machine_reaches_a_plugin_and_endless_numbers_do_not_break(desk, tmp_path):
+    d, _ = desk
+    pane, click = opened(d)
+    said = next(x for x in labels(click("Dove")["view"]) if "None" in x or "of-the-server" in x)
+    assert said == f"{tmp_path.resolve() / '+plugins' / 'fake'} None", said

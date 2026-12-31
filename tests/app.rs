@@ -335,3 +335,37 @@ async fn plugin_windows_are_for_administrators_and_hold_the_project_while_they_c
     assert_eq!(ask("root", "show", ORIGIN).await.0, StatusCode::CONFLICT);
     s.post("edi", "/app/api/p/tell/cancel").await;
 }
+
+#[tokio::test]
+async fn a_page_that_goes_away_leaves_the_program_in_step() {
+    let s = server_with(true);
+    let ask = |body: &'static str| s.send("root", "POST", "/app/api/p/tell/desk", "application/json", body.as_bytes().to_vec(), ORIGIN);
+    assert_eq!(ask(r#"{"op":"show"}"#).await.0, StatusCode::OK);
+    // the request is given up while the program works on it
+    assert!(tokio::time::timeout(Duration::from_millis(300), ask(r#"{"op":"action","wait":1}"#)).await.is_err());
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // it was still computing when it answered: the project stays held, and the next answer is this request's
+    assert_eq!(s.post("edi", "/app/api/p/tell/run/align").await.0, StatusCode::CONFLICT);
+    let (_, answer) = ask(r#"{"op":"show"}"#).await;
+    assert_eq!(answer["got"]["op"], "show");
+    assert_eq!(s.post("edi", "/app/api/p/tell/run/align").await.0, StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn no_more_programs_than_room_and_the_busy_ones_stay() {
+    let s = server_with(true);
+    for slug in ["a", "b", "c", "d"] {
+        s.store.create_project(slug, slug).unwrap();
+    }
+    let ask = |slug: &str, body: &str| {
+        let (path, body) = (format!("/app/api/p/{slug}/desk"), body.as_bytes().to_vec());
+        let s = &s;
+        async move { s.send("root", "POST", &path, "application/json", body, ORIGIN).await.0 }
+    };
+    for slug in ["a", "b", "c"] {
+        assert_eq!(ask(slug, r#"{"op":"action"}"#).await, StatusCode::OK);
+    }
+    assert_eq!(ask("d", r#"{"op":"show"}"#).await, StatusCode::CONFLICT);
+    assert_eq!(ask("a", r#"{"op":"show"}"#).await, StatusCode::OK);
+    assert_eq!(ask("d", r#"{"op":"show"}"#).await, StatusCode::OK);
+}

@@ -171,12 +171,18 @@ impl Jobs {
         lock(&self.status).remove(slug);
     }
 
-    pub fn hold(&self, slug: &str, on: bool) {
-        if on {
-            lock(&self.held).insert(slug.into());
-        } else {
-            lock(&self.held).remove(slug);
+    /// Keep jobs off a project; false when one is running on it.
+    pub fn hold(&self, slug: &str) -> bool {
+        let jobs = lock(&self.jobs); // as `start` does: the two never pass each other
+        if jobs.get(slug).is_some_and(|j| lock(&j.state).running) {
+            return false;
         }
+        lock(&self.held).insert(slug.into());
+        true
+    }
+
+    pub fn release(&self, slug: &str) {
+        lock(&self.held).remove(slug);
     }
 
     pub fn busy(&self, slug: &str) -> bool {

@@ -30,6 +30,8 @@ struct Open {
     session: Arc<tokio::sync::Mutex<Option<Session>>>,
     used: Instant,
     busy: bool,
+    /// It has a process.
+    alive: bool,
     project: PathBuf,
 }
 
@@ -62,9 +64,9 @@ impl Desks {
                 // a plugin left computing with its window closed: asked until it is over, or the project stays held
                 let working: Vec<(String, PathBuf)> = desks.lock().iter().filter(|(_, o)| o.busy && o.used.elapsed() >= LOOK).map(|(s, o)| (s.clone(), o.project.clone())).collect();
                 for (slug, project) in working {
-                    desks.ask(&slug, project, &serde_json::json!({"op": "show"})).await;
+                    let _ = desks.ask(&slug, project, &serde_json::json!({"op": "show"})).await;
                 }
-                let idle: Vec<String> = desks.lock().iter().filter(|(_, o)| !o.busy && o.used.elapsed() > IDLE).map(|(s, _)| s.clone()).collect();
+                let idle: Vec<String> = desks.lock().iter().filter(|(_, o)| o.alive && !o.busy && o.used.elapsed() > IDLE).map(|(s, _)| s.clone()).collect();
                 for slug in idle {
                     desks.close(&slug).await;
                 }
@@ -88,57 +90,102 @@ impl Desks {
         Some(Session { child, stdin, lines: BufReader::new(stdout).lines() })
     }
 
-    /// Do one thing in the project's program (started if need be); None when it did not answer.
-    pub async fn ask(&self, slug: &str, project: PathBuf, request: &Value) -> Option<Value> {
-        let oldest = {
-            let open = self.lock();
-            (!open.contains_key(slug) && open.len() >= OPEN)
-                .then(|| open.iter().filter(|(_, o)| !o.busy).min_by_key(|(_, o)| o.used).map(|(s, _)| s.clone()))
-        };
-        match oldest {
-            Some(Some(slug)) => self.close(&slug).await,
-            Some(None) => return None, // every one of them is computing
-            None => {}
+    fn mark(&self, slug: &str, alive: bool, busy: bool) {
+        if let Some(entry) = self.lock().get_mut(slug) {
+            (entry.alive, entry.busy, entry.used) = (alive, busy, Instant::now());
         }
+    }
+
+    /// Close another program when there is no room for one more; false when every one of them is at work.
+    async fn make_room(&self, slug: &str) -> bool {
+        let victim = {
+            let open = self.lock();
+            let others: Vec<(&String, &Open)> = open.iter().filter(|(s, o)| o.alive && s.as_str() != slug).collect();
+            if others.len() < OPEN {
+                return true;
+            }
+            let mut idle: Vec<_> = others.into_iter().filter(|(_, o)| !o.busy).collect();
+            idle.sort_by_key(|(_, o)| o.used);
+            // one with a request on the way has its session locked
+            idle.into_iter().find_map(|(s, o)| o.session.clone().try_lock_owned().ok().map(|held| (s.clone(), held)))
+        };
+        let Some((name, mut held)) = victim else { return false };
+        self.end(&name, &mut held).await;
+        true
+    }
+
+    /// Stop the program of a session, whose lock the caller has.
+    async fn end(&self, slug: &str, held: &mut Option<Session>) {
+        if let Some(mut s) = held.take() {
+            kill_all(&mut s.child);
+            let _ = s.child.wait().await;
+        }
+        self.mark(slug, false, false);
+        self.jobs.release(slug);
+    }
+
+    /// Do one thing in the project's program (started if need be). Not to be dropped half way (a line written
+    /// whose answer is not read): the server runs it in a task of its own.
+    pub async fn ask(&self, slug: &str, project: PathBuf, request: &Value) -> Result<Value, Refusal> {
         let session = {
             let mut open = self.lock();
-            let entry = open.entry(slug.into()).or_insert_with(|| Open { session: Default::default(), used: Instant::now(), busy: false, project: project.clone() });
+            let entry = open.entry(slug.into()).or_insert_with(|| Open { session: Default::default(), used: Instant::now(), busy: false, alive: false, project: project.clone() });
             entry.used = Instant::now();
             entry.session.clone()
         };
         let mut held = session.lock().await;
-        if held.is_none() {
-            *held = self.start(slug, &project);
+        if held.is_none() && !self.make_room(slug).await {
+            return Err(Refusal::Full);
         }
         // held while it works on it, and after as long as the program says it is computing
-        self.jobs.hold(slug, true);
+        if !self.jobs.hold(slug) {
+            return Err(Refusal::Running);
+        }
+        if held.is_none() {
+            *held = self.start(slug, &project);
+            self.mark(slug, held.is_some(), false);
+        }
         let answer = match held.as_mut() {
             Some(s) => exchange(s, request).await,
             None => None,
         };
-        let busy = answer.as_ref().is_some_and(|a| a["busy"] == true);
-        self.jobs.hold(slug, busy);
         self.jobs.changed(slug);
-        if answer.is_none() {
-            if let Some(mut s) = held.take() {
-                kill_all(&mut s.child);
-            }
+        let Some(answer) = answer else {
+            self.end(slug, &mut held).await;
+            return Err(Refusal::Silent);
+        };
+        let busy = answer["busy"] == true;
+        if !busy {
+            self.jobs.release(slug);
         }
-        if let Some(entry) = self.lock().get_mut(slug) {
-            entry.busy = busy;
-            entry.used = Instant::now();
-        }
-        answer
+        self.mark(slug, true, busy);
+        Ok(answer)
     }
 
     pub async fn close(&self, slug: &str) {
-        let Some(open) = self.lock().remove(slug) else { return };
-        if let Some(mut s) = open.session.lock().await.take() {
-            kill_all(&mut s.child);
-            let _ = s.child.wait().await;
+        let session = self.lock().get(slug).map(|o| o.session.clone());
+        if let Some(session) = session {
+            let mut held = session.lock().await;
+            self.end(slug, &mut held).await;
         }
-        self.jobs.hold(slug, false);
     }
+
+    /// The project is gone, or another takes its name: nothing of its program is kept.
+    pub async fn forget(&self, slug: &str) {
+        self.close(slug).await;
+        self.lock().remove(slug);
+        let _ = std::fs::remove_dir_all(self.data.join(slug));
+    }
+}
+
+/// Why nothing was done.
+pub enum Refusal {
+    /// A job of the engine is writing the project.
+    Running,
+    /// Every program that may be open is at work.
+    Full,
+    /// The program did not start or did not answer.
+    Silent,
 }
 
 async fn exchange(session: &mut Session, request: &Value) -> Option<Value> {
