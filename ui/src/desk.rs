@@ -391,7 +391,7 @@ pub fn DeskPanel(desk: Desk, width: RwSignal<f64>) -> impl IntoView {
     let choosers = move || {
         let (panes, actions) = heads.get();
         let shown = desk.pane.get();
-        let options = panes.iter().map(|p| {
+        let options = panes.iter().filter(|p| p["id"] != "console" && p["id"] != "assistant").map(|p| {
             let id = text(&p["id"]);
             view! { <option value=id.clone() selected=id == shown>{text(&p["title"])}</option> }
         }).collect_view();
@@ -431,6 +431,35 @@ pub fn DeskPanel(desk: Desk, width: RwSignal<f64>) -> impl IntoView {
             </select>
         }
     };
+    attach(desk);
+    let pane_view = Memo::new(move |_| reply.with(|r| r["view"].clone()));
+    view! {
+        <aside class="desk" aria-label="Plugin">
+            <div class="tabs"><button class="on">"Plugin"</button><span class="grow"></span>
+                <button title=t("Chiudi", "Close") on:click=move |_| desk.open.set(false)>"✕"</button></div>
+            <div class="dk-top">{choosers}</div>
+            {move || desk.pages.get().into_iter().map(|page| view! {
+                <p class="dk-page"><a href=page.clone() target="_blank" rel="noopener noreferrer" title=page.clone()>{t("Apri la pagina del plugin", "Open the plugin's page")}</a></p>
+            }).collect_view()}
+            <div class="scroll dk-body">
+                {move || match (reply.with(Value::is_null), pane_view.get()) {
+                    (true, _) => view! { <p class="dim">{t("Apro il programma con i plugin...", "Opening the program with the plugins...")}</p> }.into_any(),
+                    (false, Value::Null) => view! { <p class="dim">{t("Scegli un pannello, oppure un comando.", "Choose a pane, or a command.")}</p> }.into_any(),
+                    (false, node) => draw(desk, &node),
+                }}
+            </div>
+            <div class="dk-foot dim">
+                {move || desk.waiting.get().then(|| view! { <progress></progress> })}
+                <span>{move || reply.with(|r| text(&r["status"]))}</span>
+            </div>
+            {dialogs_of(desk)}
+        </aside>
+    }
+}
+
+/// What every surface that draws a desk needs: the button held, Jarvis's sound, the cursor kept.
+fn attach(desk: Desk) {
+    let reply = desk.reply;
     // a pane drawn anew: the field typed in gets the cursor back, what is only read shows its end
     Effect::new(move |_| {
         reply.track();
@@ -453,48 +482,51 @@ pub fn DeskPanel(desk: Desk, width: RwSignal<f64>) -> impl IntoView {
         }
     });
     // Jarvis on: the browser's microphone and loudspeaker stand for the program's
+    // stopped only by the surface that saw it on: another one, opened meanwhile, knows nothing of it
     let talking = Memo::new(move |_| reply.with(|r| r["voice"] == true));
-    Effect::new(move |_| {
-        if talking.get() {
+    Effect::new(move |was: Option<bool>| {
+        let on = talking.get();
+        if on {
             voice_start(&format!("{}/desk", desk.base.get_value()));
-        } else {
+        } else if was == Some(true) {
             voice_stop();
         }
+        on
     });
     on_cleanup(move || {
         release.remove();
-        voice_stop();
+        if talking.get_untracked() {
+            voice_stop();
+        }
     });
-    let pane_view = Memo::new(move |_| reply.with(|r| r["view"].clone()));
-    let dialogs = Memo::new(move |_| reply.with(|r| list(&r["dialogs"])));
+}
+
+fn dialogs_of(desk: Desk) -> impl IntoView {
+    let dialogs = Memo::new(move |_| desk.reply.with(|r| list(&r["dialogs"])));
+    move || dialogs.get().into_iter().map(|d| {
+        let n = d["n"].clone();
+        view! {
+            <div class="shade"><div class="dialog dk-dialog" role="dialog" aria-modal="true" aria-label=text(&d["title"])>
+                <h2>{text(&d["title"])}<button title=t("Chiudi", "Close") on:click=move |_| desk.send(json!({"op": "close", "n": n}))>"✕"</button></h2>
+                {draw(desk, &d["root"])}
+            </div></div>
+        }
+    }).collect_view()
+}
+
+/// One pane of the program on its own, for the panel at the bottom (console, assistant).
+#[component]
+pub fn DeskPage(desk: Desk, pane: &'static str) -> impl IntoView {
+    desk.show(pane.to_string());
+    attach(desk);
+    let view = Memo::new(move |_| desk.reply.with(|r| r["view"].clone()));
     view! {
-        <aside class="desk" aria-label="Plugin">
-            <div class="tabs"><button class="on">"Plugin"</button><span class="grow"></span>
-                <button title=t("Chiudi", "Close") on:click=move |_| desk.open.set(false)>"✕"</button></div>
-            <div class="dk-top">{choosers}</div>
-            {move || desk.pages.get().into_iter().map(|page| view! {
-                <p class="dk-page"><a href=page.clone() target="_blank" rel="noopener noreferrer" title=page.clone()>{t("Apri la pagina del plugin", "Open the plugin's page")}</a></p>
-            }).collect_view()}
-            <div class="scroll dk-body">
-                {move || match (reply.with(Value::is_null), pane_view.get()) {
-                    (true, _) => view! { <p class="dim">{t("Apro il programma con i plugin...", "Opening the program with the plugins...")}</p> }.into_any(),
-                    (false, Value::Null) => view! { <p class="dim">{t("Scegli un pannello, oppure un comando.", "Choose a pane, or a command.")}</p> }.into_any(),
-                    (false, node) => draw(desk, &node),
-                }}
-            </div>
-            <div class="dk-foot dim">
-                {move || desk.waiting.get().then(|| view! { <progress></progress> })}
-                <span>{move || reply.with(|r| text(&r["status"]))}</span>
-            </div>
-            {move || dialogs.get().into_iter().map(|d| {
-                let n = d["n"].clone();
-                view! {
-                    <div class="shade"><div class="dialog dk-dialog" role="dialog" aria-modal="true" aria-label=text(&d["title"])>
-                        <h2>{text(&d["title"])}<button title=t("Chiudi", "Close") on:click=move |_| desk.send(json!({"op": "close", "n": n}))>"✕"</button></h2>
-                        {draw(desk, &d["root"])}
-                    </div></div>
-                }
-            }).collect_view()}
-        </aside>
+        <div class="scroll dk-body dk-page-body">
+            {move || match view.get() {
+                Value::Null => view! { <p class="dim">{t("Apro il programma...", "Opening the program...")}</p> }.into_any(),
+                node => draw(desk, &node),
+            }}
+        </div>
+        {dialogs_of(desk)}
     }
 }

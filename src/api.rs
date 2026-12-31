@@ -94,6 +94,8 @@ async fn me(State(app): Shared, headers: HeaderMap) -> Answer<Json<Value>> {
         "assistant": app.config.assistant.is_some(),
         "import": user.admin && app.config.import_folder.is_some(),
         "desk": user.admin && app.desks.is_some(),
+        "console": user.admin && app.desks.is_some() && app.config.desktop_args.iter().any(|a| a == "--console"),
+        "desk_assistant": user.admin && app.desks.is_some() && app.config.desktop_args.iter().any(|a| a == "--assistant"),
     })))
 }
 

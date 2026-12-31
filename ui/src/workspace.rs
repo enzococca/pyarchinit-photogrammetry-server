@@ -12,7 +12,7 @@ use web_sys::wasm_bindgen::JsCast;
 
 use crate::api::{fetch, italian, refusal, t, Command, Job, Marker, Project};
 use crate::photo::{markers_over, Canvas, Tool};
-use crate::desk::{Desk, DeskPanel};
+use crate::desk::{Desk, DeskPage, DeskPanel};
 use crate::search::{Entry, Found, Search};
 use crate::plan::PlanView;
 use crate::units::{Matrix, Units};
@@ -110,7 +110,11 @@ pub fn Workspace(slug: String) -> impl IntoView {
     // the document shown over the page
     let viewing = RwSignal::new(None::<String>);
     let typed = RwSignal::new((String::new(), String::new()));
-    let show_log = RwSignal::new(false);
+    // the panel at the bottom: 0 photos, 1 log, 2 console, 3 assistant
+    let below = RwSignal::new(0u8);
+    // console and assistant: given by the server, opened once and kept
+    let given = RwSignal::new((false, false));
+    let opened = RwSignal::new((false, false));
     let upload = NodeRef::<html::Input>::new();
     let base = StoredValue::new(format!("/app/api/p/{slug}"));
     let slug = StoredValue::new(slug);
@@ -153,6 +157,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
         if let Ok(me) = fetch::<Value>("/app/api/me").await {
             extras.set((me["plugins"] == true, me["assistant"] == true, me["import"] == true));
             windows.set(me["desk"] == true);
+            given.set((me["console"] == true, me["desk_assistant"] == true));
         }
     });
     let alive = StoredValue::new(true);
@@ -587,6 +592,10 @@ pub fn Workspace(slug: String) -> impl IntoView {
     on_cleanup(move || escape.remove());
 
     let desk = Desk::new(base.get_value(), note, Callback::new(move |()| reload()));
+    let console = Desk::new(base.get_value(), note, Callback::new(move |()| reload()));
+    let assistant = Desk::new(base.get_value(), note, Callback::new(move |()| reload()));
+    console.open.set(true);
+    assistant.open.set(true);
     let drawn = Callback::new(move |points: Option<Vec<[f64; 2]>>| desk.send(json!({"op": "drawn", "points": points})));
     Effect::new(move |_| {
         if desk.asked().get().is_some() {
@@ -617,11 +626,24 @@ pub fn Workspace(slug: String) -> impl IntoView {
             desk.send(json!({"op": "show"}));
         }
     });
+    let show_below = Callback::new(move |which: u8| {
+        if which > 1 {
+            if dock.get_untracked() < 330.0 {
+                dock.set(330.0);
+            }
+            opened.update(|o| if which == 2 { o.0 = true } else { o.1 = true });
+        }
+        below.set(which);
+    });
     let found = Callback::new(move |what: Found| match what {
         Found::Step(c) => {
             if !running.get_untracked() && editor.get_untracked() {
                 dialog.set(Some(c));
             }
+        }
+        Found::Pane(id) if id == "console" || id == "assistant" => {
+            let which = if id == "console" { 2 } else { 3 };
+            show_below.run(which);
         }
         Found::Pane(id) => {
             desk.open.set(true);
@@ -647,7 +669,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
         spawn_local(async move {
             match Request::post(&format!("{}/{route}", base.get_value())).json(&body) {
                 Ok(request) => {
-                    show_log.set(true);
+                    below.set(1);
                     started(route.to_string(), request.send().await);
                 }
                 Err(e) => note.set(e.to_string()),
@@ -954,10 +976,16 @@ pub fn Workspace(slug: String) -> impl IntoView {
             </main>
             <section class="dock">
                 <div class="tabs">
-                    <button class:on=move || !show_log.get() on:click=move |_| show_log.set(false)>{t("Foto", "Photos")}</button>
-                    <button class:on=move || show_log.get() on:click=move |_| show_log.set(true)>{t("Registro", "Log")}</button>
+                    <button class:on=move || below.get() == 0 on:click=move |_| show_below.run(0)>{t("Foto", "Photos")}</button>
+                    <button class:on=move || below.get() == 1 on:click=move |_| show_below.run(1)>{t("Registro", "Log")}</button>
+                    <Show when=move || given.get().0>
+                        <button id="tab-console" class:on=move || below.get() == 2 on:click=move |_| show_below.run(2)>{t("Console Python", "Python console")}</button>
+                    </Show>
+                    <Show when=move || given.get().1>
+                        <button id="tab-assistant" class:on=move || below.get() == 3 on:click=move |_| show_below.run(3)>{t("Assistente", "Assistant")}</button>
+                    </Show>
                 </div>
-                <div class="strip" style:display=move || if show_log.get() { "none" } else { "flex" }>
+                <div class="strip" style:display=move || if below.get() == 0 { "flex" } else { "none" }>
                     <For each=move || cameras.get() key=|c| (c.0, c.2, c.3.clone()) let:item>
                         {
                             let (key, label, aligned, thumb) = item;
@@ -971,9 +999,15 @@ pub fn Workspace(slug: String) -> impl IntoView {
                         }
                     </For>
                 </div>
-                <div class="scroll" style:display=move || if show_log.get() { "block" } else { "none" }>
+                <div class="scroll" style:display=move || if below.get() == 1 { "block" } else { "none" }>
                     <pre>{move || job.with(|j| j.log.join("\n"))}</pre>
                 </div>
+                <Show when=move || opened.get().0>
+                    <div class="below" style:display=move || if below.get() == 2 { "flex" } else { "none" }><DeskPage desk=console pane="console"/></div>
+                </Show>
+                <Show when=move || opened.get().1>
+                    <div class="below" style:display=move || if below.get() == 3 { "flex" } else { "none" }><DeskPage desk=assistant pane="assistant"/></div>
+                </Show>
             </section>
             <Show when=move || desk.open.get()>
                 <Split name="ppg.right" size=right vertical=true usual=440.0 reverse=true/>
