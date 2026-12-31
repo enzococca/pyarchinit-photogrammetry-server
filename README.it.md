@@ -13,13 +13,30 @@ PPG web: i rilievi che [pyarchinit-photogrammetry](https://github.com/enzococca/
 
 Chi non è membro di un progetto non lo vede e non ne scarica i file. Non c'è registrazione libera.
 
-## Avvio
+## Installazione
 
-```sh
-cargo build --release
-./target/release/ppg-server --data /srv/ppg admin tuonome    # chiede la password
-./target/release/ppg-server --data /srv/ppg serve --insecure-cookies   # prova in locale: http://127.0.0.1:8090
-```
+Sulla macchina che farà da server (Linux, Windows o macOS):
+
+1. [Rust](https://rustup.rs) e Python 3.10-3.12.
+2. PPG nel suo ambiente:
+   ```sh
+   python -m venv ppg-env
+   ppg-env/bin/pip install "pyarchinit-photogrammetry[all]"      # Windows: ppg-env\Scripts\pip
+   ```
+3. Questo repository (non è ancora pubblicato: copia la cartella), poi `cargo build --release`.
+4. Il primo amministratore, e il server:
+   ```sh
+   ./target/release/ppg-server --data /srv/ppg admin tuonome      # chiede la password
+   ./target/release/ppg-server --data /srv/ppg serve --python ppg-env/bin/python
+   ```
+
+Per una prova sulla stessa macchina aggiungi `--insecure-cookies` e apri http://127.0.0.1:8090. Per PyArchInit serve
+SpatiaLite installato (su Linux il pacchetto `libsqlite3-mod-spatialite`).
+
+Per le finestre dei plugin copia le cartelle dei plugin installati dal programma desktop (senza `_data`) in una
+cartella del server e aggiungi `--desktop-panes QUELLA_CARTELLA`. Su macOS stanno in
+`~/Library/Application Support/pyarchinit-photogrammetry/plugins`; `PPG_PLUGINS_DIR=QUELLA_CARTELLA ppg plugins install NOME`
+li installa direttamente lì. Su un server senza schermo non serve altro: il programma gira senza finestre.
 
 In rete locale senza https: `serve --listen 0.0.0.0:8090 --insecure-cookies` (le password viaggiano in chiaro).
 Su internet va messo dietro https; con [Caddy](https://caddyserver.com) la configurazione è tutta qui:
@@ -45,7 +62,7 @@ calcolo alla volta.
 Due cose sono spente finché non le accendi:
 
 * `serve --desktop-panes CARTELLA`: gli amministratori hanno le finestre dei plugin, le stesse del desktop, dal programma eseguito senza schermo con i plugin installati in `CARTELLA` (copiali da un'installazione di PPG). Un pannello può scrivere file, installare componenti e usare la rete: chi lo usa può fare più o meno quello che farebbe una persona davanti a quella macchina. Non è un ambiente isolato.
-* Con questo, `--desktop-console` aggiunge la console Python (qualsiasi codice, con l'utente del server) e `--desktop-assistant` l'assistente che agisce sul progetto (con le chiavi del server, che allora possono leggere anche i plugin). Jarvis, quello a voce, nel browser non c'è.
+* Con questo, `--desktop-console` aggiunge la console Python (qualsiasi codice, con l'utente del server) e `--desktop-assistant` l'assistente che agisce sul progetto (con le chiavi del server, che allora possono leggere anche i plugin). Con l'assistente c'è anche Jarvis, quello a voce, col microfono del browser (serve https o la stessa macchina).
 * `serve --plugin-commands`: gli amministratori eseguono i comandi `ppg` di un elenco scelto e quelli dei plugin, ciascuno come modulo. Gli argomenti
   nominano file del server: dallo solo a chi potrebbe comunque usare quella macchina.
 * `serve --assistant claude|openai|local`: i redattori interrogano l'assistente sul progetto; legge soltanto. La
@@ -60,8 +77,7 @@ trovati lì; *QGIS / RustGIS* prepara il pacchetto GeoPackage e dà l'indirizzo 
 `ppg-server --data DIR import SIGLA progetto.ppg --python ...` porta un progetto PPG esistente nel web (i suoi
 file vengono copiati, le foto collegate e solo lette).
 
-Non ci sono ancora: le finestre e i pannelli dei plugin, le azioni dell'assistente, Jarvis (voce) e gli strumenti
-meno comuni del desktop (nodi, turntable, ceramica, disegni sui prospetti, TIN, stampe).
+Cosa c'è e cosa manca nel browser, menu per menu: [docs/parity.md](docs/parity.md).
 
 L'interfaccia è in `ui/` (Rust, Leptos). I file compilati sono in `ui/dist`; per ricompilarli:
 `rustup target add wasm32-unknown-unknown`, `cargo install trunk --version 0.21.14`, `cd ui && trunk build --release`.

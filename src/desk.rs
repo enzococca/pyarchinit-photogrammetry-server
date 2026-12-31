@@ -12,8 +12,9 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use crate::jobs::{kill_all, Jobs};
 
 const SOURCE: &str = include_str!("../engine/ppg_web_desk.py");
-/// One answer: the first one opens the program with every plugin.
-const ANSWER: Duration = Duration::from_secs(180);
+/// One answer. A line typed in the console runs before the answer (a DEM built there takes hours): a program
+/// that dies closes its pipe at once, this is only for one that hangs.
+const ANSWER: Duration = Duration::from_secs(4 * 3600);
 /// A program nobody has touched for this long is closed.
 const IDLE: Duration = Duration::from_secs(20 * 60);
 const LOOK: Duration = Duration::from_secs(5);

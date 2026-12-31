@@ -52,10 +52,19 @@ def section(chunk, root: Path, v: dict) -> None:
         f'<rect x="-1e9" y="-1e9" width="2e9" height="2e9" fill="#fff"/>{paths}</svg>', encoding="utf-8")
 
 
-def report(chunk, root: Path, language: str, progress) -> None:
-    from pyarchinit_photogrammetry.io.report import generate_report
+def report(chunk, root: Path, v: dict, progress) -> None:
+    """The processing report of the chunk, or of every chunk: a PDF as the desktop's, or a page."""
+    target = chunk.document if v["chunks"] == "all" else chunk
+    path = _fresh(root / "documents", "report", "." + v["format"])
+    if v["format"] == "pdf":
+        from pyarchinit_photogrammetry.io.pdf_report import generate_pdf_report
 
-    generate_report(chunk, _fresh(root / "documents", "report", ".html"), language=language, progress=progress)
+        generate_pdf_report(target, path, language=v["language"], progress=progress, title=v["title"] or None,
+                            description=v["description"] or "", plates=v["plates"])
+    else:
+        from pyarchinit_photogrammetry.io.report import generate_report
+
+        generate_report(target, path, language=v["language"], progress=progress)
 
 
 def frame(chunk) -> str:

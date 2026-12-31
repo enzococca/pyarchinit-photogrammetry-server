@@ -354,12 +354,15 @@ async fn show(State(app): Shared, Path((slug, name)): Path<(String, String)>, he
         Some("txt" | "csv" | "json" | "geojson") => "text/plain; charset=utf-8",
         Some("png") => "image/png",
         Some("jpg" | "jpeg") => "image/jpeg",
+        Some("pdf") => "application/pdf",
         _ => return Err(StatusCode::NOT_FOUND),
     };
     let mut response = send(app.work_dir(&slug).join("documents").join(name)).await?;
     let made = response.headers_mut();
     made.insert(header::CONTENT_TYPE, header::HeaderValue::from_static(kind));
-    made.insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static("sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'"));
+    // the browser's PDF reader does not start in a sandbox: the fixed type and nosniff keep it a PDF
+    let policy = if kind == "application/pdf" { "frame-ancestors 'self'" } else { "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'" };
+    made.insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static(policy));
     Ok(response)
 }
 

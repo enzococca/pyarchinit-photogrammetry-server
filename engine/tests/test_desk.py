@@ -340,3 +340,32 @@ def test_a_plugin_without_a_pane_has_one_of_its_commands_and_pages_go_to_the_bro
         assert d.ask("show", pane=pane)["open"] == []  # said once
     finally:
         d.close()
+
+
+def test_what_the_console_changes_is_saved(tmp_path):
+    import pyarchinit_photogrammetry as ppg
+
+    (tmp_path / "plugins").mkdir()
+    (tmp_path / "work").mkdir()
+    d = Desk(tmp_path, tmp_path / "plugins", tmp_path / "work" / "p.ppg", "--console")
+    try:
+        line = next(n for n in nodes(d.ask("show", pane="console")["view"]) if n.get("t") == "edit")
+        d.ask("set", pane="console", n=line["n"], v="chunk.label = 'Dalla console'", enter=True)
+        assert ppg.Document.open(tmp_path / "work" / "p.ppg").chunk.label == "Dalla console"
+    finally:
+        d.close()
+
+
+def test_what_is_kept_out_stays_out_whatever_the_language_of_the_server(tmp_path, monkeypatch):
+    monkeypatch.setenv("PPG_LANG", "en")
+    (tmp_path / "plugins").mkdir()
+    (tmp_path / "work").mkdir()
+    d = Desk(tmp_path, tmp_path / "plugins", tmp_path / "work" / "p.ppg")
+    try:
+        actions = d.ask("show")["actions"]
+        titles = " | ".join(f"{a['menu']}/{a['title']}" for a in actions)
+        assert "Strumenti" in titles and "Connect" not in titles and "demo" not in titles.lower()
+        for word in ("Rimuovi SAM", "Installa / aggiorna", "DJI Thermal SDK", "assistente", "Assistente", "Pannello "):
+            assert word not in titles, word
+    finally:
+        d.close()

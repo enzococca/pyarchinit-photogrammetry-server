@@ -206,4 +206,5 @@ textarea.dk-input[readonly]{font:12px/1.4 ui-monospace,Menlo,monospace}
 .below{flex:1;min-height:0;flex-direction:column}
 .dk-page-body .dk-col{gap:4px}
 .dk-page-body textarea.dk-input[readonly]{min-height:7rem}
+.voice-error{position:fixed;bottom:40px;left:50%;transform:translateX(-50%);z-index:9;padding:8px 14px;background:var(--panel);border:2px solid #d62728;border-radius:6px}
 .dialog label.tick{display:flex;justify-content:flex-start;gap:8px}

@@ -378,6 +378,7 @@ async fn documents_are_shown_in_the_page_shut_in_a_sandbox() {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("report_1.html"), "<script>alert(1)</script>").unwrap();
     std::fs::write(folder.join("contours_1.dxf"), "0").unwrap();
+    std::fs::write(folder.join("report_1.pdf"), "%PDF-1.4").unwrap();
     let id = s.store.verify("vera", PASSWORD).unwrap().id;
     let cookie = format!("__Host-ppg_session={}", s.store.new_session(id).unwrap());
     let get = |name: &str| Request::builder().uri(format!("/app/api/p/tell/show/{name}")).header(header::HOST, "ppg.example").header(header::COOKIE, cookie.clone()).body(Body::empty()).unwrap();
@@ -388,5 +389,10 @@ async fn documents_are_shown_in_the_page_shut_in_a_sandbox() {
     assert!(shown.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
     assert!(shown.headers().get(header::CONTENT_DISPOSITION).is_none());
     assert_eq!(s.router.clone().oneshot(get("contours_1.dxf")).await.unwrap().status(), StatusCode::NOT_FOUND);
+    // a PDF: the browser's own reader does not start in a sandbox; its type is fixed, it is never a page
+    let pdf = s.router.clone().oneshot(get("report_1.pdf")).await.unwrap();
+    assert_eq!((pdf.status(), pdf.headers()[header::CONTENT_TYPE].to_str().unwrap()), (StatusCode::OK, "application/pdf"));
+    assert_eq!(pdf.headers()[header::CONTENT_SECURITY_POLICY], "frame-ancestors 'self'");
+    assert_eq!(pdf.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
     assert_eq!(s.get("out", "/app/api/p/tell/show/report_1.html").await.0, StatusCode::NOT_FOUND);
 }

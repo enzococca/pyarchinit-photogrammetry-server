@@ -178,6 +178,8 @@ fn draw(desk: Desk, node: &Value) -> AnyView {
                 <img class="dk-image press" src=src alt=t("Vista 2D del programma", "The program's 2D view") draggable="false" tabindex="0"
                     on:mousedown=move |e: MouseEvent| { if e.button() == 0 { desk.from.set_value(Some(at(&e))); } }
                     on:mouseup=move |e: MouseEvent| {
+                        // the second release of a double click: the program gets it with the double click
+                        if e.detail() > 1 { desk.from.set_value(None); return; }
                         let Some((x, y)) = desk.from.get_value() else { return };
                         desk.from.set_value(None);
                         let (x2, y2) = at(&e);
@@ -381,7 +383,7 @@ extern "C" {
     #[wasm_bindgen(js_namespace = ppgVoice, js_name = start)]
     fn voice_start(url: &str);
     #[wasm_bindgen(js_namespace = ppgVoice, js_name = stop)]
-    fn voice_stop();
+    pub fn voice_stop();
 }
 
 #[component]
@@ -482,23 +484,15 @@ fn attach(desk: Desk) {
         }
     });
     // Jarvis on: the browser's microphone and loudspeaker stand for the program's
-    // stopped only by the surface that saw it on: another one, opened meanwhile, knows nothing of it
+    // started when seen on; voice.js stops by itself when the program says Jarvis is off, and the workspace
+    // stops it when it is left (a panel closed is not Jarvis stopped)
     let talking = Memo::new(move |_| reply.with(|r| r["voice"] == true));
-    Effect::new(move |was: Option<bool>| {
-        let on = talking.get();
-        if on {
+    Effect::new(move |_| {
+        if talking.get() {
             voice_start(&format!("{}/desk", desk.base.get_value()));
-        } else if was == Some(true) {
-            voice_stop();
-        }
-        on
-    });
-    on_cleanup(move || {
-        release.remove();
-        if talking.get_untracked() {
-            voice_stop();
         }
     });
+    on_cleanup(move || release.remove());
 }
 
 fn dialogs_of(desk: Desk) -> impl IntoView {

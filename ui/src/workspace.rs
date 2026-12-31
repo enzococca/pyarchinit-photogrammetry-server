@@ -76,7 +76,7 @@ fn product(name: &str) -> (&'static str, &'static str, String) {
 
 /// Whether the page can show a document of this name.
 fn shown(name: &str) -> bool {
-    name.rsplit_once('.').is_some_and(|(_, e)| ["svg", "html", "txt", "csv", "json", "geojson", "png", "jpg", "jpeg"].contains(&e.to_ascii_lowercase().as_str()))
+    name.rsplit_once('.').is_some_and(|(_, e)| ["pdf", "svg", "html", "txt", "csv", "json", "geojson", "png", "jpg", "jpeg"].contains(&e.to_ascii_lowercase().as_str()))
 }
 
 #[component]
@@ -594,6 +594,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
     let desk = Desk::new(base.get_value(), note, Callback::new(move |()| reload()));
     let console = Desk::new(base.get_value(), note, Callback::new(move |()| reload()));
     let assistant = Desk::new(base.get_value(), note, Callback::new(move |()| reload()));
+    on_cleanup(|| crate::desk::voice_stop());
     console.open.set(true);
     assistant.open.set(true);
     let drawn = Callback::new(move |points: Option<Vec<[f64; 2]>>| desk.send(json!({"op": "drawn", "points": points})));
@@ -798,8 +799,13 @@ pub fn Workspace(slug: String) -> impl IntoView {
                 let name = p.name.clone();
                 let label = if italian() { p.it.clone() } else { p.en.clone() };
                 let set = move |v: String| values.update_value(|all| { all.insert(name.clone(), v); });
-                if p.kind == "choice" {
-                    let chosen = p.default.as_str().unwrap_or_default().to_string();
+                if p.kind == "text" {
+                    view! { <label>{label}<input type="text" on:input=move |e| set(event_target_value(&e))/></label> }.into_any()
+                } else if p.kind == "choice" {
+                    let chosen = if p.name == "language" { if italian() { "it" } else { "en" }.to_string() } else { p.default.as_str().unwrap_or_default().to_string() };
+                    if p.name == "language" {
+                        set(chosen.clone());
+                    }
                     let options = p.choices.iter().map(|c| view! { <option value=c.clone() selected=*c == chosen>{c.clone()}</option> }).collect_view();
                     view! { <label>{label}<select on:change=move |e| set(event_target_value(&e))>{options}</select></label> }.into_any()
                 } else if p.kind == "flag" {
@@ -824,6 +830,10 @@ pub fn Workspace(slug: String) -> impl IntoView {
                                     if let Some(v) = values.get_value().get(&p.name) {
                                         if p.kind == "choice" {
                                             params.insert(p.name.clone(), json!(v));
+                                        } else if p.kind == "text" {
+                                            if !v.trim().is_empty() {
+                                                params.insert(p.name.clone(), json!(v.trim()));
+                                            }
                                         } else if p.kind == "flag" {
                                             params.insert(p.name.clone(), json!(v == "true"));
                                         } else if let Ok(n) = v.replace(',', ".").parse::<f64>() {
@@ -913,7 +923,9 @@ pub fn Workspace(slug: String) -> impl IntoView {
                     }><Icon name="projects" colour="amber"/><span class="word">{t("Importa", "Import")}</span></button>
                 </Show>
                 <button id="gis" title="QGIS / RustGIS" on:click=move |_| gis.set(true)><Icon name="georef" colour="green"/><span class="word">"QGIS / RustGIS"</span></button>
-                <button id="report" title="Report" disabled=move || locked.get() on:click=move |_| command.run(("report", json!({"language": if italian() { "it" } else { "en" }})))>
+                <button id="report" title="Report" disabled=move || locked.get() on:click=move |_| {
+                    dialog.set(commands.get_untracked().into_iter().find(|c| c.id == "report"));
+                }>
                     <Icon name="import" colour="indigo"/><span class="word">"Report"</span></button>
                 <Show when=move || extras.get().0>
                     <button id="plugins" title=t("Plugin e comandi di PPG", "Plugins and PPG commands") disabled=move || running.get() on:click=open_plugins><Icon name="chunk" colour="violet"/><span class="word">{t("Comandi", "Commands")}</span></button>
@@ -1023,7 +1035,11 @@ pub fn Workspace(slug: String) -> impl IntoView {
                             <h2>{name.clone()}<span>
                                 <a href=address.clone() target="_blank" rel="noopener">{t("In una scheda", "In a tab")}</a>
                                 <button id="viewer-close" title=t("Chiudi", "Close") on:click=move |_| viewing.set(None)>"✕"</button></span></h2>
-                            <iframe src=address title=name.clone() sandbox=""></iframe>
+                            {if name.ends_with(".pdf") {
+                                view! { <iframe src=address title=name.clone()></iframe> }.into_any()
+                            } else {
+                                view! { <iframe src=address title=name.clone() sandbox=""></iframe> }.into_any()
+                            }}
                         </div>
                     </div>
                 }

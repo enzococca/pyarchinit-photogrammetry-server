@@ -16,7 +16,9 @@ WIDTH = 460  # the width the panes are laid out at
 VIEW = "view2d"  # the program's own 2D view, listed with the panes: plugins draw their results on it
 MENUS = ("Modifica", "Flusso di lavoro", "Strumenti", "PyArchInit")
 # installing, connecting elsewhere, demo data in the user's home, scripts run by themselves
-KEPT_OUT = ("Plugin...", "Connetti", "database demo", "Automazione")
+KEPT_OUT = ("Plugin...", "Connetti", "database demo", "Automazione",
+            "Rimuovi SAM", "Installa / aggiorna", "DJI Thermal SDK",  # the environments of the machine's user
+            "Apri l'assistente", "Pannello ")  # panes the page does not draw
 
 
 def _environment(data: Path, plugins: Path, project: Path, assistant: bool) -> None:
@@ -24,7 +26,7 @@ def _environment(data: Path, plugins: Path, project: Path, assistant: bool) -> N
     os.environ.update(QT_QPA_PLATFORM="offscreen", PPG_RENDERER="software", PPG_NO_UPDATE_CHECK="1",
                       PPG_PLUGINS_DIR=str(plugins), PPG_PLUGINS_ENVIRONMENT="0", PPG_LOG_DIR=str(data / "log"),
                       PYARCHINIT_HOME=str(project.parent / "pyarchinit"), RUSTGIS_CONFIG_DIR=str(data / "rustgis"))
-    os.environ.setdefault("PPG_LANG", "it")
+    os.environ["PPG_LANG"] = "it"  # what is kept out of the menus is matched by these words
     # the server's own keys are not the plugins'; with the assistant on, its own are (environment or keychain)
     kept = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY") if assistant else ()
     if not assistant:
@@ -199,7 +201,8 @@ class Desk:
     def save(self) -> None:
         """What a plugin changed, unless someone else wrote the file meanwhile: theirs is then read at the next
         request."""
-        if not self.window.isWindowModified() or self.window.runner.busy:
+        # the console changes the project without telling the window
+        if self.window.runner.busy or not (self.window.isWindowModified() or self.window.doc.unsaved()):
             return
         if self.project.exists() and self.project.stat().st_mtime_ns != self.seen:
             return
@@ -253,7 +256,8 @@ class Desk:
             title = action.text().replace("&", "")
             if title in MENUS and action.menu() is not None:
                 walk(action.menu(), [title])
-        own = [a for a in found if not any(w in f"{a[2]}/{a[1]}" for w in KEPT_OUT)]
+        out = KEPT_OUT if any(i == "assistant" for i, _, _ in self.own) else (*KEPT_OUT, "Assistente")
+        own = [a for a in found if not any(w in f"{a[2]}/{a[1]}" for w in out)]
         return plugins + own
 
     def view2d(self):
@@ -331,7 +335,7 @@ class Desk:
         return {"ok": True, "panes": [{"id": VIEW, "title": "Vista 2D del programma"}] + [{"id": n, "title": t} for n, t, _, _ in panes],
                 "actions": [{"id": i, "title": t, "menu": m} for i, t, m, a in self.actions() if a.isEnabled()],
                 "view": view, "dialogs": dialogs, "voice": self.talking(),
-                "busy": bool(self.window.runner.busy) or self.talking(),
+                "busy": bool(self.window.runner.busy) or self.talking() or bool(self.window.assistant.busy),
                 "open": [self.pages.pop(0) for _ in range(len(self.pages))],
                 "draw": {"kind": self.drawing[0], "hint": self.drawing[1]} if self.drawing else None,
                 "status": self.window.statusBar().currentMessage()}

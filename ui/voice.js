@@ -1,7 +1,15 @@
 // The browser's microphone and loudspeaker for Jarvis: PCM 16 bit mono at 24 kHz, sent and fetched in turns.
 window.ppgVoice = (() => {
   let on = false, context, stream, node, heard = [], sources = [], at = 0;
-  const say = text => { const line = document.querySelector('.dk-foot span'); if (line) line.textContent = text; };
+  // on the page itself: Jarvis is started from panels that have no line of their own
+  const say = text => {
+    const line = document.createElement('div');
+    line.className = 'voice-error';
+    line.setAttribute('role', 'alert');
+    line.textContent = text;
+    document.body.appendChild(line);
+    setTimeout(() => line.remove(), 12000);
+  };
   const encode = bytes => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); };
   function hush() { for (const s of sources) { try { s.stop(); } catch (e) {} } sources = []; at = 0; }
   function play(data) {

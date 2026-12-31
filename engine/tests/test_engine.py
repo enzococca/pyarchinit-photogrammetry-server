@@ -172,7 +172,7 @@ def test_chunks_sections_report_and_the_plan(project, tmp_path):
     status = step(ppg, "section", points=[[cx - 0.5, cy], [cx + 0.5, cy]])
     assert {"section_1.svg", "section_1.dxf"} <= set(status["documents"])
     assert "polyline" in (tmp_path / "w" / "documents" / "section_1.svg").read_text()
-    status = step(ppg, "report", language="it")
+    status = step(ppg, "report", language="it", format="html")
     assert "report_1.html" in status["documents"]
     status = step(ppg, "chunk_remove", chunk=status["chunks"][1]["key"])
     assert len(status["chunks"]) == 1
@@ -647,3 +647,12 @@ def test_contour_lines_are_given_to_the_plan(project, tmp_path):
     found = status["contours"]
     assert found["lines"] and {"z", "index", "points"} <= set(found["lines"][0]) and len(found["lines"][0]["points"]) > 1
     assert any(d.startswith("contours_") for d in status["documents"])
+
+
+def test_the_report_as_a_pdf_of_the_chunk_or_of_all(project, tmp_path):
+    ppg, _ = fresh(project, tmp_path)
+    status = step(ppg, "report", language="it", format="pdf", title="Saggio A", description="Prova")
+    (made,) = [d for d in status["documents"] if d.endswith(".pdf")]
+    assert (ppg.parent / "documents" / made).read_bytes().startswith(b"%PDF")
+    status = step(ppg, "report", language="en", format="html", chunks="all")
+    assert any(d.endswith(".html") for d in status["documents"])
