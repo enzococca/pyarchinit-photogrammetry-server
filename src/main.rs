@@ -3,22 +3,31 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
+use ppg_server::setup;
 use ppg_server::store::Store;
 use ppg_server::web::{app, Config};
 
 /// PPG web: the surveys of pyarchinit-photogrammetry behind a login.
+mod launch;
+
 #[derive(Parser)]
 #[command(version)]
 struct Args {
-    /// Folder of the database and of the sites.
-    #[arg(long, default_value = "data")]
-    data: PathBuf,
+    /// Folder of the database and of the sites. Without a command: the user's application folder, else `data`.
+    #[arg(long)]
+    data: Option<PathBuf>,
+    /// Do not open a browser.
+    #[arg(long)]
+    no_browser: bool,
+    /// Without a command the server starts as it was set up, the first time through a guided page.
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Open the guided set-up again.
+    Setup,
     /// Create an administrator (or set their new password); the password is asked.
     Admin { name: String },
     /// Bring an existing PPG project (.ppg) into a new web project. Its files are copied into the data folder,
@@ -71,27 +80,35 @@ enum Command {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
-    std::fs::create_dir_all(&args.data)?;
+    let data = args.data.clone().unwrap_or_else(|| {
+        if matches!(args.command, None | Some(Command::Setup)) { setup::home_data() } else { "data".into() }
+    });
+    std::fs::create_dir_all(&data)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&args.data, std::fs::Permissions::from_mode(0o700))?;
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700))?;
     }
-    let store = Store::open(&args.data.join("ppg.db")).map_err(|e| format!("database: {e:?}"))?;
-    match args.command {
+    let store = Store::open(&data.join("ppg.db")).map_err(|e| format!("database: {e:?}"))?;
+    let command = match args.command {
+        Some(command) => command,
+        None => return launch::start(data, store, false, !args.no_browser).await,
+    };
+    match command {
+        Command::Setup => return launch::start(data, store, true, !args.no_browser).await,
         Command::Import { slug, source, title, python } => {
             let title = title.unwrap_or_else(|| slug.clone());
             if store.project(&slug).is_none() {
                 store.create_project(&slug, &title).map_err(|e| format!("{e:?}"))?;
             }
-            let jobs = ppg_server::jobs::Jobs::new(python.clone(), None, &args.data)?;
+            let jobs = ppg_server::jobs::Jobs::new(python.clone(), None, &data)?;
             let done = std::process::Command::new(&python)
                 .arg(jobs.script())
                 .arg("import")
-                .arg(args.data.join("work").join(&slug).join("project.ppg"))
+                .arg(data.join("work").join(&slug).join("project.ppg"))
                 .arg(&source)
                 .arg("--site")
-                .arg(args.data.join("views").join(&slug))
+                .arg(data.join("views").join(&slug))
                 .arg("--title")
                 .arg(&title)
                 .status()?;
@@ -111,7 +128,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Serve { listen, insecure_cookies, python, plugin_commands, assistant, import_folder, desktop_panes, desktop_console, desktop_assistant } => {
             let desktop_args = [(desktop_console, "--console"), (desktop_assistant, "--assistant")].iter().filter(|(on, _)| *on).map(|(_, a)| a.to_string()).collect();
-            let router = app(Arc::new(store), Config { data: args.data, secure_cookies: !insecure_cookies, python, engine: None, plugin_commands, assistant, import_folder, desktop_panes, desktop_args });
+            let router = app(Arc::new(store), Config { data: data, secure_cookies: !insecure_cookies, python, engine: None, plugin_commands, assistant, import_folder, desktop_panes, desktop_args });
             let listener = tokio::net::TcpListener::bind(listen).await?;
             println!("PPG web on http://{listen}");
             if !insecure_cookies {
