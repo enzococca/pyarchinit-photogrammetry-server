@@ -274,13 +274,13 @@ pub fn Workspace(slug: String) -> impl IntoView {
         "section" => t("Sezione", "Section").to_string(),
         "line_add" => t("Salvo", "Saving").to_string(),
         "sam" => t("SAM cerca il contorno", "SAM is looking for the outline").to_string(),
-        "report" => "Report".to_string(),
-        "batch" => "Batch".to_string(),
+        "report" => t("Report", "Report").to_string(),
+        "batch" => t("Batch", "Batch").to_string(),
         "undo" => t("Annulla", "Undo").to_string(),
         "chunk_align" => t("Allineo i chunk", "Aligning the chunks").to_string(),
         "chunk_merge" => t("Unisco i chunk", "Merging the chunks").to_string(),
         "import" | "import_project" => t("Importo il progetto", "Importing the project").to_string(),
-        "plugin" => "Plugin".to_string(),
+        "plugin" => t("Plugin", "Plugins").to_string(),
         "ask" => t("Assistente", "Assistant").to_string(),
         _ => commands.get().iter().find(|c| c.id == id).map(|c| label(&c.it, &c.en)).unwrap_or_else(|| id.to_string()),
     };
@@ -913,7 +913,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
                     disabled=move || locked.get() on:click=move |_| menu.update(|m| *m = !*m)>
                     <Icon name="optimize" colour="slate"/><span class="word">{t("Strumenti", "Tools")}</span></button>
                 <button id="batch" title=t("Elaborazione batch", "Batch processing") disabled=move || locked.get() on:click=move |_| batch.set(true)>
-                    <Icon name="align" colour="green"/><span class="word">"Batch"</span></button>
+                    <Icon name="align" colour="green"/><span class="word">{t("Batch", "Batch")}</span></button>
                 <Show when=move || extras.get().2>
                     <button id="import-project" title=t("Importa progetto", "Import project") disabled=move || running.get() on:click=move |_| {
                         imports.set(Some(Vec::new()));
@@ -929,7 +929,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
                 <button id="report" title="Report" disabled=move || locked.get() on:click=move |_| {
                     dialog.set(commands.get_untracked().into_iter().find(|c| c.id == "report"));
                 }>
-                    <Icon name="import" colour="indigo"/><span class="word">"Report"</span></button>
+                    <Icon name="import" colour="indigo"/><span class="word">{t("Report", "Report")}</span></button>
                 <Show when=move || extras.get().0>
                     <button id="plugins" title=t("Plugin e comandi di PPG", "Plugins and PPG commands") disabled=move || running.get() on:click=open_plugins><Icon name="chunk" colour="violet"/><span class="word">{t("Comandi", "Commands")}</span></button>
                 </Show>
@@ -937,7 +937,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
                     <button id="desk" title=t("Le finestre dei plugin", "The plugins' windows") aria-pressed=move || desk.open.get().to_string() on:click=move |_| {
                         desk.open.update(|o| *o = !*o);
                         if desk.open.get_untracked() { desk.send(json!({"op": "show"})); }
-                    }><Icon name="chunk" colour="violet"/><span class="word">"Plugin"</span></button>
+                    }><Icon name="chunk" colour="violet"/><span class="word">{t("Plugin", "Plugins")}</span></button>
                 </Show>
                 <Show when=move || extras.get().1 && editor.get()>
                     <button id="assistant" title=t("Assistente", "Assistant") on:click=move |_| { plugins.set(None); asking.set(true); }>
@@ -957,7 +957,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
                 <div class="tabs">
                     <button role="tab" class:on=move || side.get() == 0 on:click=move |_| side.set(0)>{t("Area di lavoro", "Workspace")}</button>
                     <button role="tab" class:on=move || side.get() == 1 on:click=move |_| side.set(1)>{t("Riferimenti", "Reference")}</button>
-                    <button role="tab" class:on=move || side.get() == 2 on:click=move |_| side.set(2)>"Layer"</button>
+                    <button role="tab" class:on=move || side.get() == 2 on:click=move |_| side.set(2)>{t("Layer", "Layers")}</button>
                     <button role="tab" class:on=move || side.get() == 3 on:click=move |_| side.set(3)>"PyArchInit"</button>
                 </div>
                 <div class="scroll" style:display=move || { if side.get() > 1 { "none" } else { "block" } }>

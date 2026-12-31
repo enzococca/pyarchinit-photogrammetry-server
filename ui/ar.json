@@ -317,5 +317,11 @@
 "photo_enable": "photo_enable",
 "crop": "crop",
 "pa_erase": "pa_erase",
-"pa_reshape": "pa_reshape"
+"pa_reshape": "pa_reshape",
+"Plugins": "الإضافات",
+"Report": "التقرير",
+"Batch": "الدفعة",
+"Layers": "الطبقات",
+"Tie points": "نقاط الربط",
+"Textured model": "نموذج مع إكساء"
 }

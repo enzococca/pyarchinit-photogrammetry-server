@@ -11,11 +11,15 @@ PAIR = re.compile(r'\b(?:t|l|pick)\(\s*' + STRING + r'\s*,\s*' + STRING)
 ARRAY = re.compile(r'"(?:draw|tool)-[a-z]+",\s*' + STRING + r'\s*,\s*' + STRING)
 
 
+# (icon, colour, Italian, English)
+NAMED = re.compile(r'\(\s*"[a-z-]+",\s*"[a-z]+",\s*' + STRING + r'\s*,\s*' + STRING)
+
+
 def pages() -> dict:
     found = {}
     for path in [*ROOT.glob("ui/src/*.rs"), ROOT / "src/web.rs"]:
         text = path.read_text(encoding="utf-8")
-        for pattern in (PAIR, ARRAY):
+        for pattern in (PAIR, ARRAY, NAMED):
             for it, en in pattern.findall(text):
                 found[json.loads(f'"{en}"') if "\\'" not in en else en] = it
     return found

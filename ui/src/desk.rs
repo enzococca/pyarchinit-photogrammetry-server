@@ -438,7 +438,7 @@ pub fn DeskPanel(desk: Desk, width: RwSignal<f64>) -> impl IntoView {
     let pane_view = Memo::new(move |_| reply.with(|r| r["view"].clone()));
     view! {
         <aside class="desk" aria-label="Plugin">
-            <div class="tabs"><button class="on">"Plugin"</button><span class="grow"></span>
+            <div class="tabs"><button class="on">{t("Plugin", "Plugins")}</button><span class="grow"></span>
                 <button title=t("Chiudi", "Close") on:click=move |_| desk.open.set(false)>"✕"</button></div>
             <div class="dk-top">{choosers}</div>
             {move || desk.pages.get().into_iter().map(|page| view! {

@@ -32,3 +32,21 @@ async fn the_application_and_its_files() {
     }
     assert_eq!(get("/app/other", &cookie).await.unwrap().status(), StatusCode::NOT_FOUND);
 }
+
+/// Every text of the pages and of the engine's commands has its Arabic (`ui/words.py` lists them).
+#[test]
+fn every_text_has_its_arabic() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let table: std::collections::HashMap<String, String> = serde_json::from_str(&std::fs::read_to_string(root.join("ui/ar.json")).unwrap()).unwrap();
+    for file in ["ui/src/workspace.rs", "ui/src/plan.rs", "src/web.rs", "ui/src/layers.rs", "ui/src/units.rs", "ui/src/desk.rs"] {
+        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        // t("italiano", "english"), also lang.t
+        for call in text.split("t(\"").skip(1) {
+            let Some((_, rest)) = call.split_once("\", \"") else { continue };
+            let Some((english, after)) = rest.split_once('"') else { continue };
+            if after.starts_with(')') && !english.contains('\\') && !call.starts_with('"') && call.split_once("\", \"").is_some_and(|(it, _)| !it.contains('"')) {
+                assert!(table.contains_key(english), "{file}: {english}");
+            }
+        }
+    }
+}
