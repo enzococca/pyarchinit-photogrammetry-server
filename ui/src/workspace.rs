@@ -13,6 +13,7 @@ use web_sys::wasm_bindgen::JsCast;
 use crate::api::{fetch, italian, refusal, t, Command, Job, Marker, Project};
 use crate::photo::{markers_over, Canvas, Tool};
 use crate::desk::{Desk, DeskPanel};
+use crate::search::{Entry, Found, Search};
 use crate::plan::PlanView;
 use crate::units::{Matrix, Units};
 use crate::layers::Layers;
@@ -592,6 +593,45 @@ pub fn Workspace(slug: String) -> impl IntoView {
             tab.set(Tab::Draw);
         }
     });
+    // what the search finds: the steps and tools of the page, then the panes and commands of the desktop
+    let entries = Signal::derive(move || {
+        let mut found: Vec<Entry> = commands.get().into_iter().map(|c| {
+            let name = if italian() { c.it.clone() } else { c.en.clone() };
+            let place = if c.tool { t("Strumenti", "Tools") } else { t("Flusso di lavoro", "Workflow") };
+            Entry { name, place: place.to_string(), what: Found::Step(c) }
+        }).collect();
+        if windows.get() {
+            desk.reply.with(|r| {
+                for p in r["panes"].as_array().into_iter().flatten() {
+                    found.push(Entry { name: p["title"].as_str().unwrap_or_default().to_string(), place: t("Pannelli", "Panes").to_string(), what: Found::Pane(p["id"].as_str().unwrap_or_default().to_string()) });
+                }
+                for a in r["actions"].as_array().into_iter().flatten() {
+                    found.push(Entry { name: a["title"].as_str().unwrap_or_default().to_string(), place: a["menu"].as_str().unwrap_or_default().replace('/', " > "), what: Found::Action(a["id"].as_str().unwrap_or_default().to_string()) });
+                }
+            });
+        }
+        found
+    });
+    let wake = Callback::new(move |()| {
+        if windows.get_untracked() && desk.reply.with_untracked(Value::is_null) {
+            desk.send(json!({"op": "show"}));
+        }
+    });
+    let found = Callback::new(move |what: Found| match what {
+        Found::Step(c) => {
+            if !running.get_untracked() && editor.get_untracked() {
+                dialog.set(Some(c));
+            }
+        }
+        Found::Pane(id) => {
+            desk.open.set(true);
+            desk.show(id);
+        }
+        Found::Action(id) => {
+            desk.open.set(true);
+            desk.send(json!({"op": "action", "id": id}));
+        }
+    });
     let plan = Memo::new(move |_| project.with(|p| p.as_ref().and_then(|p| p.status.plan.map(|plan| (plan, p.view)))));
     let draw_area = move || match plan.get() {
         Some((plan, version)) => view! {
@@ -817,6 +857,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
                     on:click=move |_| crate::split::toggle("ppg.left", left, 320.0)>{t("Pannelli", "Panels")}</button>
                 <button title=t("Mostra o nascondi foto e registro", "Show or hide photos and log") aria-pressed=move || (dock.get() > 0.0).to_string()
                     on:click=move |_| crate::split::toggle("ppg.dock", dock, 178.0)>{t("Foto e registro", "Photos and log")}</button>
+                <Search entries=entries wake=wake run=found/>
                 <a href=format!("/p/{}", slug.get_value())>{t("Condivisione", "Sharing")}</a>
                 <a href="/account">{t("Il mio account", "My account")}</a>
             </header>
@@ -936,7 +977,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
             </section>
             <Show when=move || desk.open.get()>
                 <Split name="ppg.right" size=right vertical=true usual=440.0 reverse=true/>
-                <DeskPanel desk=desk/>
+                <DeskPanel desk=desk width=right/>
             </Show>
             <footer class="status" aria-live="polite">{status_line}</footer>
             {dialog_view}

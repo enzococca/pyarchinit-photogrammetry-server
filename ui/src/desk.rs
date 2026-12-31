@@ -24,6 +24,12 @@ pub struct Desk {
     note: RwSignal<String>,
     /// The project changed: its tree, drawings and documents are read again.
     changed: Callback<()>,
+    /// Pages a plugin opened: a browser opens them only on a click.
+    pages: RwSignal<Vec<String>>,
+    /// The button being held down (Jarvis's "hold to talk").
+    pressed: StoredValue<Option<i64>>,
+    /// Where the mouse went down on the 2D view.
+    from: StoredValue<Option<(f64, f64)>>,
     /// The field Enter was pressed in: typed in again once the pane is drawn anew.
     typing: StoredValue<Option<i64>>,
 }
@@ -40,6 +46,9 @@ impl Desk {
             note,
             changed,
             typing: StoredValue::new(None),
+            pages: RwSignal::new(Vec::new()),
+            pressed: StoredValue::new(None),
+            from: StoredValue::new(None),
         }
     }
 
@@ -79,6 +88,10 @@ impl Desk {
                 Ok(response) if response.ok() => match response.json::<Value>().await {
                     Ok(answer) if answer["ok"] == true => {
                         let busy = answer["busy"] == true;
+                        let pages = list(&answer["open"]);
+                        if !pages.is_empty() {
+                            self.pages.update(|p| p.extend(pages.iter().map(text)));
+                        }
                         if self.reply.with_untracked(|r| r != &answer) {
                             self.reply.set(answer);
                         }
@@ -105,7 +118,7 @@ impl Desk {
         });
     }
 
-    fn show(self, pane: String) {
+    pub fn show(self, pane: String) {
         self.pane.set(pane);
         self.send(json!({"op": "show"}));
     }
@@ -154,6 +167,41 @@ fn draw(desk: Desk, node: &Value) -> AnyView {
             view! { <div class="dk-col"><div class="tabs">{heads}</div>{children(desk, node)}</div> }.into_any()
         }
         "label" => view! { <p class="dk-label" title=tip>{caption}</p> }.into_any(),
+        "image" if node["gestures"] == true => {
+            let src = text(&node["src"]);
+            // where on the picture, as fractions of it
+            let at = |e: &MouseEvent| {
+                let img = event_target::<web_sys::HtmlImageElement>(e);
+                (e.offset_x() as f64 / img.client_width().max(1) as f64, e.offset_y() as f64 / img.client_height().max(1) as f64)
+            };
+            view! {
+                <img class="dk-image press" src=src alt=t("Vista 2D del programma", "The program's 2D view") draggable="false" tabindex="0"
+                    on:mousedown=move |e: MouseEvent| { if e.button() == 0 { desk.from.set_value(Some(at(&e))); } }
+                    on:mouseup=move |e: MouseEvent| {
+                        let Some((x, y)) = desk.from.get_value() else { return };
+                        desk.from.set_value(None);
+                        let (x2, y2) = at(&e);
+                        let kind = if (x2 - x).abs() + (y2 - y).abs() > 0.01 { "drag" } else { "click" };
+                        desk.send(json!({"op": "gesture", "kind": kind, "x": x, "y": y, "x2": x2, "y2": y2, "shift": e.shift_key()}));
+                    }
+                    on:dblclick=move |e: MouseEvent| { let (x, y) = at(&e); desk.send(json!({"op": "gesture", "kind": "double", "x": x, "y": y})); }
+                    on:contextmenu=move |e: MouseEvent| { e.prevent_default(); let (x, y) = at(&e); desk.send(json!({"op": "gesture", "kind": "right", "x": x, "y": y})); }
+                    on:wheel=move |e: web_sys::WheelEvent| {
+                        e.prevent_default();
+                        let (x, y) = at(&e);
+                        let delta = if e.delta_y() < 0.0 { 120 } else { -120 };
+                        // one notch at a time: a trackpad sends far more than the program can draw
+                        if !desk.waiting.get_untracked() { desk.send(json!({"op": "gesture", "kind": "wheel", "x": x, "y": y, "delta": delta})); }
+                    }
+                    on:keydown=move |e: web_sys::KeyboardEvent| {
+                        let key = e.key();
+                        if ["Escape", "Enter", "Backspace", "Delete"].contains(&key.as_str()) {
+                            e.prevent_default();
+                            desk.send(json!({"op": "gesture", "kind": "key", "key": key}));
+                        }
+                    }/>
+            }.into_any()
+        }
         "image" => {
             let pressed = node["press"] == true;
             let src = text(&node["src"]);
@@ -165,6 +213,19 @@ fn draw(desk: Desk, node: &Value) -> AnyView {
                     desk.send(json!({"op": "press", "n": n, "x": e.offset_x() as f64 / w, "y": e.offset_y() as f64 / h}));
                 }/>
             }.into_any()
+        }
+        "button" if node["hold"] == true => {
+            let number = n.as_i64().unwrap_or(0);
+            view! {
+                <button class="primary" title=tip disabled=off on:pointerdown=move |_| {
+                    desk.pressed.set_value(Some(number));
+                    desk.send(json!({"op": "down", "n": number}));
+                }>{caption}</button>
+            }.into_any()
+        }
+        "button" if node["action"].is_string() => {
+            let id = text(&node["action"]);
+            view! { <button class="plain" on:click=move |_| desk.send(json!({"op": "action", "id": id.clone()}))>{caption}</button> }.into_any()
         }
         "button" => view! {
             <button class="plain" class:on=node["down"] == true title=tip disabled=off
@@ -314,13 +375,22 @@ fn table(desk: Desk, node: &Value) -> AnyView {
     view! { <div class="dk-table" title=text(&node["tip"])><table><thead><tr>{heads}</tr></thead><tbody>{rows}</tbody></table></div> }.into_any()
 }
 
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    // voice.js
+    #[wasm_bindgen(js_namespace = ppgVoice, js_name = start)]
+    fn voice_start(url: &str);
+    #[wasm_bindgen(js_namespace = ppgVoice, js_name = stop)]
+    fn voice_stop();
+}
+
 #[component]
-pub fn DeskPanel(desk: Desk) -> impl IntoView {
+pub fn DeskPanel(desk: Desk, width: RwSignal<f64>) -> impl IntoView {
     let reply = desk.reply;
     let heads = Memo::new(move |_| reply.with(|r| (list(&r["panes"]), list(&r["actions"]))));
     let choosers = move || {
         let (panes, actions) = heads.get();
-        let shown = desk.pane.get_untracked();
+        let shown = desk.pane.get();
         let options = panes.iter().map(|p| {
             let id = text(&p["id"]);
             view! { <option value=id.clone() selected=id == shown>{text(&p["title"])}</option> }
@@ -339,7 +409,15 @@ pub fn DeskPanel(desk: Desk) -> impl IntoView {
             <optgroup label=menu>{items.into_iter().map(|(id, title)| view! { <option value=id>{title}</option> }).collect_view()}</optgroup>
         }).collect_view();
         view! {
-            <select id="desk-pane" aria-label=t("Pannello del plugin", "Plugin pane") on:change=move |e| desk.show(event_target_value(&e))>
+            <select id="desk-pane" aria-label=t("Pannello del plugin", "Plugin pane") on:change=move |e| {
+                let chosen = event_target_value(&e);
+                if chosen == "view2d" {
+                    // a view wants room
+                    let page = web_sys::window().and_then(|w| w.inner_width().ok()).and_then(|v| v.as_f64()).unwrap_or(1200.0);
+                    width.update(|w| *w = w.max(page * 0.55));
+                }
+                desk.show(chosen)
+            }>
                 <option value="">{t("Pannello...", "Pane...")}</option>{options}
             </select>
             <select id="desk-action" aria-label=t("Comando di un plugin", "Command of a plugin") on:change=move |e| {
@@ -367,6 +445,26 @@ pub fn DeskPanel(desk: Desk) -> impl IntoView {
             }
         }, Duration::from_millis(30));
     });
+    // let go anywhere: the button may have been drawn anew meanwhile
+    let release = window_event_listener(leptos::ev::pointerup, move |_| {
+        if let Some(n) = desk.pressed.get_value() {
+            desk.pressed.set_value(None);
+            desk.send(json!({"op": "up", "n": n}));
+        }
+    });
+    // Jarvis on: the browser's microphone and loudspeaker stand for the program's
+    let talking = Memo::new(move |_| reply.with(|r| r["voice"] == true));
+    Effect::new(move |_| {
+        if talking.get() {
+            voice_start(&format!("{}/desk", desk.base.get_value()));
+        } else {
+            voice_stop();
+        }
+    });
+    on_cleanup(move || {
+        release.remove();
+        voice_stop();
+    });
     let pane_view = Memo::new(move |_| reply.with(|r| r["view"].clone()));
     let dialogs = Memo::new(move |_| reply.with(|r| list(&r["dialogs"])));
     view! {
@@ -374,6 +472,9 @@ pub fn DeskPanel(desk: Desk) -> impl IntoView {
             <div class="tabs"><button class="on">"Plugin"</button><span class="grow"></span>
                 <button title=t("Chiudi", "Close") on:click=move |_| desk.open.set(false)>"✕"</button></div>
             <div class="dk-top">{choosers}</div>
+            {move || desk.pages.get().into_iter().map(|page| view! {
+                <p class="dk-page"><a href=page.clone() target="_blank" rel="noopener noreferrer" title=page.clone()>{t("Apri la pagina del plugin", "Open the plugin's page")}</a></p>
+            }).collect_view()}
             <div class="scroll dk-body">
                 {move || match (reply.with(Value::is_null), pane_view.get()) {
                     (true, _) => view! { <p class="dim">{t("Apro il programma con i plugin...", "Opening the program with the plugins...")}</p> }.into_any(),

@@ -14,6 +14,7 @@ const PAGE: &str = include_str!("../ui/dist/index.html");
 const SCRIPT: &str = include_str!("../ui/dist/ppg-ui.js");
 const PROGRAM: &[u8] = include_bytes!("../ui/dist/ppg-ui_bg.wasm");
 const STYLE: &str = include_str!("../ui/dist/style.css");
+const VOICE: &str = include_str!("../ui/voice.js");
 
 pub(crate) fn routes() -> Router<Arc<App>> {
     Router::new()
@@ -67,6 +68,7 @@ async fn asset(State(app): State<Arc<App>>, Path(file): Path<String>, headers: H
         "ppg-ui.js" => ("text/javascript", SCRIPT.as_bytes()),
         "ppg-ui_bg.wasm" => ("application/wasm", PROGRAM),
         "style.css" => ("text/css", STYLE.as_bytes()),
+        "voice.js" => ("text/javascript", VOICE.as_bytes()),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     ([(header::CONTENT_TYPE, kind)], body).into_response()

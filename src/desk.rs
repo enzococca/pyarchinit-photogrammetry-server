@@ -136,8 +136,20 @@ impl Desks {
             entry.session.clone()
         };
         let mut held = session.lock().await;
-        if held.is_none() && !self.make_room(slug).await {
+        if held.is_none() && (request["op"] == "voice" || !self.make_room(slug).await) {
             return Err(Refusal::Full);
+        }
+        // Jarvis's sound goes to a program already open and changes nothing by itself
+        if request["op"] == "voice" {
+            let Some(s) = held.as_mut() else { return Err(Refusal::Silent) };
+            let Some(answer) = exchange(s, request).await else {
+                self.end(slug, &mut held).await;
+                return Err(Refusal::Silent);
+            };
+            if let Some(entry) = self.lock().get_mut(slug) {
+                entry.used = Instant::now();
+            }
+            return Ok(answer);
         }
         // held while it works on it, and after as long as the program says it is computing
         if !self.jobs.hold(slug) {

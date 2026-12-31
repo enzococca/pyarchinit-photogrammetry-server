@@ -1,6 +1,7 @@
 //! PPG in the browser: the projects of the signed-in user, and the workspace of one of them.
 mod api;
 mod desk;
+mod search;
 mod icons;
 mod layers;
 mod split;

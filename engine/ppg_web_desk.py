@@ -8,11 +8,15 @@ import json
 import os
 import sys
 import threading
+import time
 import traceback
 from pathlib import Path
 
 WIDTH = 460  # the width the panes are laid out at
 VIEW = "view2d"  # the program's own 2D view, listed with the panes: plugins draw their results on it
+MENUS = ("Modifica", "Flusso di lavoro", "Strumenti", "PyArchInit")
+# installing, connecting elsewhere, demo data in the user's home, scripts run by themselves
+KEPT_OUT = ("Plugin...", "Connetti", "database demo", "Automazione")
 
 
 def _environment(data: Path, plugins: Path, project: Path, assistant: bool) -> None:
@@ -28,6 +32,58 @@ def _environment(data: Path, plugins: Path, project: Path, assistant: bool) -> N
     for name in [n for n in os.environ if any(w in n.upper() for w in ("API_KEY", "TOKEN", "SECRET", "PASSWORD"))]:
         if name not in kept:
             del os.environ[name]
+
+
+class Voice:
+    """Jarvis's ears and mouth in the browser: what its microphone would hear comes with the requests, what it says
+    goes back with the answers. It stands for both devices of :class:`..gui.jarvis_live.LiveSession`."""
+
+    MOST = 24000 * 2 * 30  # half a minute of speech waiting to be fetched
+    SILENT = 15  # seconds without the page: Jarvis is stopped
+
+    def __init__(self):
+        self.feed, self.out, self.cleared, self.heard = None, bytearray(), False, 0.0
+
+    def microphone(self):
+        voice = self
+
+        class Microphone:
+            def start(self, feed):
+                voice.feed, voice.heard = feed, time.monotonic()
+
+            def stop(self):
+                voice.feed = None
+
+        return Microphone()
+
+    def speaker(self):
+        voice = self
+
+        class Speaker:
+            def start(self):
+                voice.out.clear()
+
+            def play(self, pcm):
+                voice.out += pcm
+                del voice.out[:max(0, len(voice.out) - voice.MOST)]
+
+            def clear(self):
+                voice.out.clear()
+                voice.cleared = True
+
+            def stop(self):
+                self.clear()
+
+        return Speaker()
+
+    def exchange(self, heard: str) -> dict:
+        self.heard = time.monotonic()
+        if self.feed and heard:
+            self.feed(base64.b64decode(heard))
+        said, cleared = bytes(self.out), self.cleared
+        self.out.clear()
+        self.cleared = False
+        return {"audio": base64.b64encode(said).decode(), "clear": cleared}
 
 
 class Desk:
@@ -47,6 +103,9 @@ class Desk:
         # collected takes away the widget's (the plugin's own reference too)
         self.kept: dict[int, object] = {}
         _confine(self.project)
+        # pages a plugin opens in a browser: in the person's, not on this machine
+        self.pages: list[str] = []
+        _to_the_browser(self.pages)
 
         import pyarchinit_photogrammetry as ppg
         from pyarchinit_photogrammetry.gui.main_window import MainWindow
@@ -81,7 +140,15 @@ class Desk:
         # panes of the program itself, each only when the server gives it
         self.own = ([("console", "Console Python", self.window.console)] if console else []) + (
             [("assistant", "Assistente", self.window.assistant)] if assistant else [])
-        self.window.assistant.jarvis.hide()  # it would listen to the server's microphone
+        self.voice = Voice()
+        jarvis = self.window.assistant.jarvis
+        if assistant:
+            from pyarchinit_photogrammetry.gui.jarvis_live import LiveSession
+
+            jarvis.make_session = lambda run_tool: LiveSession(
+                run_tool, source=self.voice.microphone(), sink=self.voice.speaker(), permission=lambda _, then: then(True))
+        else:
+            jarvis.hide()
         self.window.show()
         self.seen = opened
         self.connect()
@@ -139,6 +206,15 @@ class Desk:
         if self.window._save_step():
             self.window.setWindowModified(False)
 
+    # ------------------------------------------------------------------ Jarvis
+    def talking(self) -> bool:
+        return bool(self.window.assistant.jarvis.active)
+
+    def hush(self) -> None:
+        """A page closed or gone: nobody is left to hear."""
+        if self.talking() and time.monotonic() - self.voice.heard > Voice.SILENT:
+            self.window.assistant.jarvis.stop()
+
     # ------------------------------------------------------------------ what there is
     def panes(self) -> list:
         """(id, title, dock or None, widget): the program's own that are on, then the plugins'."""
@@ -148,6 +224,12 @@ class Desk:
         for dock in self.window.findChildren(QDockWidget):
             if dock.objectName().startswith("pane_plugin_"):
                 found.append((dock.objectName(), dock.windowTitle().replace("&", ""), dock, dock.widget()))
+        # a plugin with commands and no pane of its own is listed with its commands
+        docked = {f[0].removeprefix("pane_plugin_").rsplit("_", 1)[0] for f in found} | {f[0].removeprefix("pane_plugin_") for f in found}
+        titles = {i.title: i.name for i in self.window.plugins.plugins if i.active}
+        for menu in sorted({m for _, _, m, _ in self.actions() if m and m.split("/")[0] not in MENUS}):
+            if menu in titles and titles[menu] not in docked:
+                found.append((f"commands:{menu}", menu, None, None))
         return [(i, t, None, w) for i, t, w in self.own] + sorted(found, key=lambda f: f[1].lower())
 
     def actions(self) -> list:
@@ -165,7 +247,29 @@ class Desk:
 
         if self.window.plugin_menu is not None:
             walk(self.window.plugin_menu, [])
-        return found
+        plugins, found[:] = list(found), []
+        # the program's own menus; not those of files, of other programs on the server, of the program's set-up
+        for action in self.window.menuBar().actions():
+            title = action.text().replace("&", "")
+            if title in MENUS and action.menu() is not None:
+                walk(action.menu(), [title])
+        own = [a for a in found if not any(w in f"{a[2]}/{a[1]}" for w in KEPT_OUT)]
+        return plugins + own
+
+    def view2d(self):
+        """The program's 2D view, on the screen it does not have."""
+        window, shown = self.window, self.window.ortho_view
+        if window.width() < 1600:
+            window.resize(1700, 1000)
+        holder = next((window.tabs.widget(i) for i in range(window.tabs.count())
+                       if window.tabs.widget(i) is shown or window.tabs.widget(i).isAncestorOf(shown)), None)
+        if holder is not None and window.tabs.currentWidget() is not holder:
+            window.tabs.setCurrentWidget(holder)
+        self.app.processEvents()
+        return shown
+
+    def about(self, title: str) -> str:
+        return next((i.description for i in self.window.plugins.plugins if i.title == title), "")
 
     # ------------------------------------------------------------------ one request
     def do(self, request: dict) -> None:
@@ -177,6 +281,9 @@ class Desk:
             if not action.isEnabled():
                 raise ValueError("not available now")
             action.trigger()
+            return
+        if op == "gesture":
+            _gesture(self.view2d(), request)
             return
         if op == "drawn":
             if not self.drawing:
@@ -205,16 +312,12 @@ class Desk:
         panes = self.panes()
         view = None
         if pane == VIEW:
-            shown = self.window.ortho_view
-            if shown.width() < 900:
-                shown.setParent(None)
-                shown.resize(1200, 800)
-                shown.show()
-                shown.fit() if hasattr(shown, "fit") else None
-                self.app.processEvents()
-            view = self.node(shown, "image", src=_png(shown.grab()), press=True)
-        for name, _, dock, widget in panes:
-            if name == pane:
+            view = self.node(self.view2d(), "image", src=_png(self.view2d().grab()), gestures=True)
+        for name, title, dock, widget in panes:
+            if name == pane and widget is None:
+                view = {"t": "col", "c": [{"t": "label", "text": self.about(title)}] + [
+                    {"t": "button", "text": t, "action": i} for i, t, m, a in self.actions() if m == title and a.isEnabled()]}
+            elif name == pane:
                 if dock is not None:
                     dock.setFloating(True)
                     dock.resize(WIDTH, 900)
@@ -227,7 +330,9 @@ class Desk:
                 dialogs.append({"title": top.windowTitle(), "n": number, "root": self.describe(top, top=True)})
         return {"ok": True, "panes": [{"id": VIEW, "title": "Vista 2D del programma"}] + [{"id": n, "title": t} for n, t, _, _ in panes],
                 "actions": [{"id": i, "title": t, "menu": m} for i, t, m, a in self.actions() if a.isEnabled()],
-                "view": view, "dialogs": dialogs, "busy": bool(self.window.runner.busy),
+                "view": view, "dialogs": dialogs, "voice": self.talking(),
+                "busy": bool(self.window.runner.busy) or self.talking(),
+                "open": [self.pages.pop(0) for _ in range(len(self.pages))],
                 "draw": {"kind": self.drawing[0], "hint": self.drawing[1]} if self.drawing else None,
                 "status": self.window.statusBar().currentMessage()}
 
@@ -260,6 +365,8 @@ class Desk:
                 return self.node(w, kind, text=w.text().replace("&", ""), value=w.isChecked())
             text = w.text().replace("&", "") or _plain(w.toolTip()) or w.accessibleName() or "..."
             extra = {"down": w.isChecked()} if w.isCheckable() else {}
+            if w is self.window.assistant.jarvis.talk:
+                extra["hold"] = True
             return self.node(w, "button", text=text, **extra)
         if isinstance(w, Q.QComboBox):
             return self.node(w, "combo", items=[w.itemText(i) for i in range(w.count())], value=w.currentIndex(),
@@ -453,6 +560,8 @@ def _use(w, op: str, request: dict, items: dict) -> None:
     check = Qt.CheckState.Checked if value else Qt.CheckState.Unchecked
     if op == "close" and isinstance(w, (Q.QDialog, Q.QMenu)):
         w.reject() if isinstance(w, Q.QDialog) else w.close()
+    elif op in ("down", "up") and isinstance(w, Q.QAbstractButton):
+        (w.pressed if op == "down" else w.released).emit()
     elif op == "click" and isinstance(w, Q.QAbstractButton):
         w.click()
     elif op == "set" and isinstance(w, (Q.QCheckBox, Q.QRadioButton)):
@@ -536,11 +645,79 @@ def _use(w, op: str, request: dict, items: dict) -> None:
         raise ValueError("that control cannot do this")
 
 
+def _gesture(view, request) -> None:
+    """A movement of the mouse, or a key, on the 2D view and what lies over it."""
+    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    kind = request["kind"]
+    if kind == "key":
+        name = {"Escape": "Escape", "Enter": "Return", "Backspace": "Backspace", "Delete": "Delete"}.get(request["key"])
+        if name is None:
+            raise ValueError("that key is not sent")
+        QTest.keyClick(view, getattr(Qt.Key, f"Key_{name}"))
+        return
+    if kind not in ("click", "double", "right", "drag", "wheel"):
+        raise ValueError("no such movement")
+
+    def at(x, y):
+        return QPoint(int(min(max(float(x), 0), 1) * (view.width() - 1)), int(min(max(float(y), 0), 1) * (view.height() - 1)))
+
+    start = at(request["x"], request["y"])
+    target = view.childAt(start) or view.viewport()
+    there = lambda p: QPointF(target.mapFrom(view, p))  # noqa: E731
+    everywhere = lambda p: QPointF(view.mapToGlobal(p))  # noqa: E731
+    modifiers = Qt.KeyboardModifier.ShiftModifier if request.get("shift") else Qt.KeyboardModifier.NoModifier
+
+    def send(what, point, button, held):
+        QApplication.sendEvent(target, QMouseEvent(what, there(point), everywhere(point), button, held, modifiers))
+
+    none, left = Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton
+    if kind == "wheel":
+        from PySide6.QtGui import QWheelEvent
+
+        QApplication.sendEvent(target, QWheelEvent(there(start), everywhere(start), QPoint(), QPoint(0, int(request["delta"])),
+                                                   none, modifiers, Qt.ScrollPhase.NoScrollPhase, False))
+    elif kind == "right":
+        from PySide6.QtGui import QContextMenuEvent
+
+        right = Qt.MouseButton.RightButton
+        send(QEvent.Type.MouseButtonPress, start, right, right)
+        send(QEvent.Type.MouseButtonRelease, start, right, none)
+        QApplication.postEvent(target, QContextMenuEvent(QContextMenuEvent.Reason.Mouse, there(start).toPoint(),
+                                                         everywhere(start).toPoint()))
+    else:
+        send(QEvent.Type.MouseMove, start, none, none)
+        send(QEvent.Type.MouseButtonDblClick if kind == "double" else QEvent.Type.MouseButtonPress, start, left, left)
+        end = at(request["x2"], request["y2"]) if kind == "drag" else start
+        if kind == "drag":
+            for k in (0.25, 0.5, 0.75, 1.0):
+                send(QEvent.Type.MouseMove, start + (end - start) * k, none, left)
+        send(QEvent.Type.MouseButtonRelease, end, left, none)
+
+
+def _to_the_browser(pages: list) -> None:
+    import webbrowser
+
+    from PySide6.QtGui import QDesktopServices
+
+    def open_(url, *args, **kwargs) -> bool:
+        text = url if isinstance(url, str) else url.toString()
+        if text.startswith(("http://", "https://")):
+            pages.append(text)
+            return True
+        return False
+
+    webbrowser.open = webbrowser.open_new = webbrowser.open_new_tab = open_
+    QDesktopServices.openUrl = staticmethod(open_)
+
+
 def _confine(project: Path) -> None:
     """The choosers of files show the project's folder and nothing else; links are not opened on the server.
     The photos of an imported project are links: they can be read, never written through."""
     from PySide6 import QtWidgets as Q
-    from PySide6.QtGui import QDesktopServices
 
     root = project.parent
     own = (project.name, project.name + ".files")
@@ -618,7 +795,6 @@ def _confine(project: Path) -> None:
         return 0  # a chooser built by hand: nothing of the server is shown
 
     Q.QFileDialog.exec = refused
-    QDesktopServices.openUrl = staticmethod(lambda url: False)
 
 
 def main(argv) -> int:
@@ -672,6 +848,11 @@ def main(argv) -> int:
         try:
             request = json.loads(line)
             pane = request.get("pane")
+            if request.get("op") == "voice":  # sound, many times a second: nothing else is looked at
+                said = desk.voice.exchange(request.get("audio") or "")
+                out.write(json.dumps({"ok": True, "on": desk.talking(), **said}) + "\n")
+                out.flush()
+                return
             desk.reload()
         except Exception as error:
             traceback.print_exc()
@@ -682,6 +863,9 @@ def main(argv) -> int:
         QTimer.singleShot(250, lambda: answer(pane, problem[0] if problem else None))
 
     reader.line.connect(handle)
+    quiet = QTimer()
+    quiet.timeout.connect(desk.hush)
+    quiet.start(2000)
 
     def read():
         for line in sys.stdin:

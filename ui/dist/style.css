@@ -160,6 +160,7 @@ grid-template-areas:"top top top top top" "tools tools tools tools tools" "left 
 .dk-top{display:flex;gap:6px;padding:6px 8px;border-bottom:1px solid var(--border);flex:none}
 .dk-top select{flex:1;min-width:0}
 .dk-body{flex:1;padding:8px}
+.dk-page{margin:0;padding:6px 8px;border-bottom:1px solid var(--border)}
 .dk-foot{display:flex;gap:8px;align-items:center;padding:3px 8px;border-top:1px solid var(--border);flex:none;min-height:24px}
 .dk-foot progress{width:80px}
 .dk-col{display:flex;flex-direction:column;gap:6px;align-items:stretch;min-width:0}
@@ -197,4 +198,9 @@ textarea.dk-input[readonly]{font:12px/1.4 ui-monospace,Menlo,monospace}
 .viewer h2 span{display:flex;gap:12px;align-items:center;font-size:13px;font-weight:400}
 .viewer iframe{flex:1;border:1px solid var(--border);border-radius:5px;background:#fff}
 .leaf button.grow{text-align:left}
+.search{position:relative;margin-left:auto}
+.search input{width:19rem;max-width:40vw}
+.search ul{position:absolute;top:calc(100% + 4px);right:0;z-index:6;list-style:none;margin:0;padding:4px;min-width:26rem;max-height:60vh;overflow:auto;background:var(--panel);border:1px solid var(--border);border-radius:6px}
+.search li{display:flex;justify-content:space-between;gap:16px;padding:4px 8px;border-radius:4px;cursor:pointer}
+.search li:hover,.search li.sel{background:var(--selected)}
 .dialog label.tick{display:flex;justify-content:flex-start;gap:8px}

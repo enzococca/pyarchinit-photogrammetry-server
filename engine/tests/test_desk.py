@@ -213,7 +213,7 @@ def test_the_2d_view_of_the_program_is_a_picture(desk):
     d, _ = desk
     assert d.ask("show")["panes"][0]["id"] == "view2d"
     view = d.ask("show", pane="view2d")["view"]
-    assert view["t"] == "image" and view["src"].startswith("data:image/png;base64,") and view["press"]
+    assert view["t"] == "image" and view["src"].startswith("data:image/png;base64,") and view["gestures"]
 
 
 def opened(d):
@@ -291,6 +291,52 @@ def test_the_python_console_and_the_assistant_only_when_the_server_gives_them(tm
         assert any("\n42" in n.get("value", "") for n in nodes(after) if n.get("t") == "text"), after
         assert next(n for n in nodes(after) if n.get("t") == "edit")["value"] == ""
         said = json.dumps(d.ask("show", pane="assistant")["view"])
-        assert "Jarvis" not in said  # its microphone would be the server's
+        assert "Jarvis" in said  # with the browser's microphone and loudspeaker
+    finally:
+        d.close()
+
+
+def test_the_2d_view_takes_the_mouse_and_the_menus_of_the_program_are_there(desk):
+    d, _ = desk
+    start = d.ask("show", pane="view2d")
+    view = start["view"]
+    assert view["gestures"]
+    menus = {a["menu"].split("/")[0] for a in start["actions"]}
+    assert {"Flusso di lavoro", "Strumenti"} <= menus and not {"File", "Aiuto", "QGIS"} & menus
+    assert not any("Plugin..." == a["title"] or "database demo" in a["title"] or "Automazione" in a["menu"] for a in start["actions"])
+    for gesture in ({"kind": "click", "x": 0.5, "y": 0.5}, {"kind": "double", "x": 0.5, "y": 0.5},
+                    {"kind": "drag", "x": 0.3, "y": 0.3, "x2": 0.6, "y2": 0.6}, {"kind": "wheel", "x": 0.5, "y": 0.5, "delta": 120},
+                    {"kind": "key", "key": "Escape"}):
+        assert d.ask("gesture", pane="view2d", **gesture)["view"]["t"] == "image", gesture
+    d.process.stdin.write(json.dumps({"op": "gesture", "pane": "view2d", "kind": "explode", "x": 0, "y": 0}) + "\n")
+    d.process.stdin.flush()
+    assert not json.loads(d.process.stdout.readline())["ok"]
+
+
+def test_the_voice_of_the_browser_has_nothing_to_do_while_jarvis_is_off(desk):
+    d, _ = desk
+    answer = d.ask("voice", audio="AAAAAAAA")
+    assert answer["on"] is False and answer["audio"] == ""
+    assert d.ask("show")["voice"] is False
+
+
+def test_a_plugin_without_a_pane_has_one_of_its_commands_and_pages_go_to_the_browser(tmp_path):
+    home = tmp_path / "plugins" / "bare"
+    info = home / "bare_plugin-1.0.dist-info"
+    info.mkdir(parents=True)
+    (home / "bare_plugin.py").write_text(
+        "import webbrowser\nfrom pyarchinit_photogrammetry.plugins.api import Plugin\n\n"
+        "class Bare(Plugin):\n    title = 'Senza pannello'\n\n    def activate(self, context):\n"
+        "        context.add_action('Apri la pagina', lambda: webbrowser.open('http://127.0.0.1:1234/x.html#a'))\n")
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: bare-plugin\nVersion: 1.0\n")
+    (info / "entry_points.txt").write_text("[pyarchinit_photogrammetry.plugins]\nbare = bare_plugin:Bare\n")
+    (tmp_path / "work").mkdir()
+    d = Desk(tmp_path, tmp_path / "plugins", tmp_path / "work" / "p.ppg")
+    try:
+        pane = next(p for p in d.ask("show")["panes"] if p["title"] == "Senza pannello")["id"]
+        button = find(d.ask("show", pane=pane)["view"], "button", "Apri la pagina")
+        answer = d.ask("action", pane=pane, id=button["action"])
+        assert answer["open"] == ["http://127.0.0.1:1234/x.html#a"]
+        assert d.ask("show", pane=pane)["open"] == []  # said once
     finally:
         d.close()
