@@ -272,7 +272,7 @@ fn page(lang: &str, head: &str, body: &str) -> Response {
         [
             (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
             (header::CACHE_CONTROL, "no-store"),
-            (header::REFERRER_POLICY, "no-referrer"),
+            (header::REFERRER_POLICY, "same-origin"), // with "no-referrer" the browser sends "Origin: null" with the form
         ],
         Html(html),
     )
