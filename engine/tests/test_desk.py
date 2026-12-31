@@ -95,9 +95,9 @@ def install(folder: Path) -> None:
 
 
 class Desk:
-    def __init__(self, tmp: Path, plugins: Path, project: Path):
+    def __init__(self, tmp: Path, plugins: Path, project: Path, *more):
         self.process = subprocess.Popen(
-            [sys.executable, str(DESK), str(project), "--plugins", str(plugins), "--data", str(tmp / "desk")],
+            [sys.executable, str(DESK), str(project), "--plugins", str(plugins), "--data", str(tmp / "desk"), *more],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=(tmp / "desk.log").open("w"), text=True,
             env={**os.environ, "ROBOFLOW_API_KEY": "of-the-server"})
         self.watch = threading.Timer(240, self.process.kill)
@@ -270,3 +270,27 @@ def test_nothing_of_the_machine_reaches_a_plugin_and_endless_numbers_do_not_brea
     pane, click = opened(d)
     said = next(x for x in labels(click("Dove")["view"]) if "None" in x or "of-the-server" in x)
     assert said == f"{tmp_path.resolve() / '+plugins' / 'fake'} None", said
+
+
+def test_the_python_console_and_the_assistant_only_when_the_server_gives_them(tmp_path):
+    (tmp_path / "plugins").mkdir()
+    (tmp_path / "work").mkdir()
+    plain = Desk(tmp_path, tmp_path / "plugins", tmp_path / "work" / "p.ppg")
+    try:
+        assert {p["id"] for p in plain.ask("show")["panes"]} == {"view2d"}
+        for pane in ("console", "assistant"):
+            assert plain.ask("show", pane=pane)["view"] is None
+    finally:
+        plain.close()
+    d = Desk(tmp_path, tmp_path / "plugins", tmp_path / "work" / "p.ppg", "--console", "--assistant")
+    try:
+        assert {"console", "assistant"} <= {p["id"] for p in d.ask("show")["panes"]}
+        view = d.ask("show", pane="console")["view"]
+        line = next(n for n in nodes(view) if n.get("t") == "edit")
+        after = d.ask("set", pane="console", n=line["n"], v="print(6 * 7)", enter=True)["view"]
+        assert any("\n42" in n.get("value", "") for n in nodes(after) if n.get("t") == "text"), after
+        assert next(n for n in nodes(after) if n.get("t") == "edit")["value"] == ""
+        said = json.dumps(d.ask("show", pane="assistant")["view"])
+        assert "Jarvis" not in said  # its microphone would be the server's
+    finally:
+        d.close()

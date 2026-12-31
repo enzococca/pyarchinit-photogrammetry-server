@@ -15,21 +15,23 @@ WIDTH = 460  # the width the panes are laid out at
 VIEW = "view2d"  # the program's own 2D view, listed with the panes: plugins draw their results on it
 
 
-def _environment(data: Path, plugins: Path, project: Path) -> None:
+def _environment(data: Path, plugins: Path, project: Path, assistant: bool) -> None:
     """Set before the program is imported: nothing of the machine's user, everything in the server's folders."""
     os.environ.update(QT_QPA_PLATFORM="offscreen", PPG_RENDERER="software", PPG_NO_UPDATE_CHECK="1",
                       PPG_PLUGINS_DIR=str(plugins), PPG_PLUGINS_ENVIRONMENT="0", PPG_LOG_DIR=str(data / "log"),
-                      PYARCHINIT_HOME=str(project.parent / "pyarchinit"), RUSTGIS_CONFIG_DIR=str(data / "rustgis"),
-                      # no key of the machine's user
-                      PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring")
+                      PYARCHINIT_HOME=str(project.parent / "pyarchinit"), RUSTGIS_CONFIG_DIR=str(data / "rustgis"))
     os.environ.setdefault("PPG_LANG", "it")
-    # the server's own keys are not the plugins'
+    # the server's own keys are not the plugins'; with the assistant on, its own are (environment or keychain)
+    kept = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY") if assistant else ()
+    if not assistant:
+        os.environ["PYTHON_KEYRING_BACKEND"] = "keyring.backends.null.Keyring"
     for name in [n for n in os.environ if any(w in n.upper() for w in ("API_KEY", "TOKEN", "SECRET", "PASSWORD"))]:
-        del os.environ[name]
+        if name not in kept:
+            del os.environ[name]
 
 
 class Desk:
-    def __init__(self, project: Path, data: Path):
+    def __init__(self, project: Path, data: Path, console: bool = False, assistant: bool = False):
         from PySide6.QtCore import QSettings
         from PySide6.QtWidgets import QApplication
 
@@ -76,6 +78,10 @@ class Desk:
         opened = self.project.stat().st_mtime_ns
         self.window = MainWindow(ppg.Document.open(self.project), autoconnect=False, check_updates=False)
         self.window.request_geometry = self._request_geometry
+        # panes of the program itself, each only when the server gives it
+        self.own = ([("console", "Console Python", self.window.console)] if console else []) + (
+            [("assistant", "Assistente", self.window.assistant)] if assistant else [])
+        self.window.assistant.jarvis.hide()  # it would listen to the server's microphone
         self.window.show()
         self.seen = opened
         self.connect()
@@ -135,13 +141,14 @@ class Desk:
 
     # ------------------------------------------------------------------ what there is
     def panes(self) -> list:
+        """(id, title, dock or None, widget): the program's own that are on, then the plugins'."""
         from PySide6.QtWidgets import QDockWidget
 
         found = []
         for dock in self.window.findChildren(QDockWidget):
             if dock.objectName().startswith("pane_plugin_"):
-                found.append((dock.objectName(), dock.windowTitle().replace("&", ""), dock))
-        return sorted(found, key=lambda f: f[1].lower())
+                found.append((dock.objectName(), dock.windowTitle().replace("&", ""), dock, dock.widget()))
+        return [(i, t, None, w) for i, t, w in self.own] + sorted(found, key=lambda f: f[1].lower())
 
     def actions(self) -> list:
         found = []
@@ -206,18 +213,19 @@ class Desk:
                 shown.fit() if hasattr(shown, "fit") else None
                 self.app.processEvents()
             view = self.node(shown, "image", src=_png(shown.grab()), press=True)
-        for name, _, dock in panes:
+        for name, _, dock, widget in panes:
             if name == pane:
-                dock.setFloating(True)
-                dock.resize(WIDTH, 900)
-                dock.show()
-                view = self.describe(dock.widget(), top=True)
+                if dock is not None:
+                    dock.setFloating(True)
+                    dock.resize(WIDTH, 900)
+                    dock.show()
+                view = self.describe(widget, top=True)
         dialogs = []
         for top in self.app.topLevelWidgets():
             if isinstance(top, (QDialog, QMenu)) and top.isVisible():
                 number = self.node(top, "dialog")["n"]
                 dialogs.append({"title": top.windowTitle(), "n": number, "root": self.describe(top, top=True)})
-        return {"ok": True, "panes": [{"id": VIEW, "title": "Vista 2D del programma"}] + [{"id": n, "title": t} for n, t, _ in panes],
+        return {"ok": True, "panes": [{"id": VIEW, "title": "Vista 2D del programma"}] + [{"id": n, "title": t} for n, t, _, _ in panes],
                 "actions": [{"id": i, "title": t, "menu": m} for i, t, m, a in self.actions() if a.isEnabled()],
                 "view": view, "dialogs": dialogs, "busy": bool(self.window.runner.busy),
                 "draw": {"kind": self.drawing[0], "hint": self.drawing[1]} if self.drawing else None,
@@ -467,6 +475,8 @@ def _use(w, op: str, request: dict, items: dict) -> None:
         w.setText(str(value))
         w.textEdited.emit(str(value))
         w.editingFinished.emit()
+        if request.get("enter"):
+            w.returnPressed.emit()
     elif op == "set" and isinstance(w, (Q.QPlainTextEdit, Q.QTextEdit)) and not w.isReadOnly():
         w.setPlainText(str(value))
     elif op == "set" and isinstance(w, Q.QSlider):
@@ -616,16 +626,18 @@ def main(argv) -> int:
     parser.add_argument("project", type=Path)
     parser.add_argument("--plugins", type=Path, required=True)
     parser.add_argument("--data", type=Path, required=True)
+    parser.add_argument("--console", action="store_true")
+    parser.add_argument("--assistant", action="store_true")
     given = parser.parse_args(argv)
     out = os.fdopen(os.dup(1), "w", encoding="utf-8")
     os.dup2(2, 1)  # C libraries print on file 1 too
     sys.stdout = sys.stderr
     given.data.mkdir(parents=True, exist_ok=True)
-    _environment(given.data.resolve(), given.plugins.resolve(), given.project.resolve())
+    _environment(given.data.resolve(), given.plugins.resolve(), given.project.resolve(), given.assistant)
 
     from PySide6.QtCore import QObject, QTimer, Signal
 
-    desk = Desk(given.project, given.data.resolve())
+    desk = Desk(given.project, given.data.resolve(), given.console, given.assistant)
 
     class Reader(QObject):
         line = Signal(str)

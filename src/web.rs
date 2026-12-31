@@ -45,6 +45,8 @@ pub struct Config {
     pub import_folder: Option<PathBuf>,
     /// The plugin folder for the desktop windows in the browser; None: no such windows.
     pub desktop_panes: Option<PathBuf>,
+    /// With those windows, panes of the program itself: `--console`, `--assistant`.
+    pub desktop_args: Vec<String>,
 }
 
 pub(crate) struct App {
@@ -65,7 +67,7 @@ pub fn app(store: Arc<Store>, config: Config) -> Router {
     let jobs = Arc::new(jobs);
     let desks = config.desktop_panes.as_ref().map(|plugins| {
         let script = config.engine.as_ref().map(|e| e.with_file_name("fake_desk.py"));
-        Desks::new(config.python.clone(), script, plugins.clone(), &config.data, jobs.clone()).expect("the data folder is writable")
+        Desks::new(config.python.clone(), script, plugins.clone(), config.desktop_args.clone(), &config.data, jobs.clone()).expect("the data folder is writable")
     });
     let state = Arc::new(App { store, config, desks, jobs, failures: Mutex::default(), hashing: tokio::sync::Semaphore::new(HASHING), sites: Default::default() });
     Router::new()

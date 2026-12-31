@@ -24,6 +24,8 @@ pub struct Desk {
     note: RwSignal<String>,
     /// The project changed: its tree, drawings and documents are read again.
     changed: Callback<()>,
+    /// The field Enter was pressed in: typed in again once the pane is drawn anew.
+    typing: StoredValue<Option<i64>>,
 }
 
 impl Desk {
@@ -37,6 +39,7 @@ impl Desk {
             base: StoredValue::new(base),
             note,
             changed,
+            typing: StoredValue::new(None),
         }
     }
 
@@ -204,8 +207,15 @@ fn draw(desk: Desk, node: &Value) -> AnyView {
         }
         "edit" => {
             let kind = if node["secret"] == true { "password" } else { "text" };
+            let number = n.as_i64().unwrap_or(0);
             view! {
-                <input class="dk-input" type=kind title=tip disabled=off readonly=node["readonly"] == true prop:value=text(&node["value"])
+                <input id=format!("dk{number}") class="dk-input" on:keydown=move |e: web_sys::KeyboardEvent| {
+                    if e.key() == "Enter" {
+                        e.prevent_default();
+                        desk.typing.set_value(Some(number));
+                        desk.send(json!({"op": "set", "n": number, "v": event_target_value(&e), "enter": true}));
+                    }
+                } type=kind title=tip disabled=off readonly=node["readonly"] == true prop:value=text(&node["value"])
                     placeholder=text(&node["hint"]) on:change=move |e| set(json!(event_target_value(&e)))/>
             }.into_any()
         }
@@ -343,6 +353,20 @@ pub fn DeskPanel(desk: Desk) -> impl IntoView {
             </select>
         }
     };
+    // a pane drawn anew: the field typed in gets the cursor back, what is only read shows its end
+    Effect::new(move |_| {
+        reply.track();
+        set_timeout(move || {
+            let Some(document) = web_sys::window().and_then(|w| w.document()) else { return };
+            if let Ok(Some(area)) = document.query_selector(".desk textarea[readonly]") {
+                area.set_scroll_top(area.scroll_height());
+            }
+            let field = desk.typing.get_value().and_then(|n| document.get_element_by_id(&format!("dk{n}")));
+            if let Some(field) = field.and_then(|f| f.dyn_into::<web_sys::HtmlElement>().ok()) {
+                let _ = field.focus();
+            }
+        }, Duration::from_millis(30));
+    });
     let pane_view = Memo::new(move |_| reply.with(|r| r["view"].clone()));
     let dialogs = Memo::new(move |_| reply.with(|r| list(&r["dialogs"])));
     view! {

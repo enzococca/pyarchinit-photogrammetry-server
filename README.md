@@ -45,6 +45,7 @@ One computation runs at a time.
 Two things are off until you turn them on:
 
 * `serve --desktop-panes DIR`: administrators get the plugins' windows, the same as on the desktop, from the program run without a screen with the plugins installed in `DIR` (copy them from a PPG installation). A pane can write files, install components and use the network: whoever uses it can do about what a person at that machine could. Not a sandbox.
+* With it, `--desktop-console` adds the Python console (any code, as the server's user) and `--desktop-assistant` the assistant that acts on the project (with the server's keys, which plugins can then read too). Jarvis, the spoken one, is not in the browser.
 * `serve --plugin-commands`: administrators run the `ppg` commands of a chosen list and the plugins' commands, each as a form. Their arguments name files
   of the server, so give it only to people who could use that machine anyway.
 * `serve --assistant claude|openai|local`: editors ask the assistant about the project; it only reads. The key comes

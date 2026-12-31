@@ -39,13 +39,15 @@ pub struct Desks {
     python: String,
     script: PathBuf,
     plugins: PathBuf,
+    /// The program's own panes that are on (`--console`, `--assistant`).
+    extra: Vec<String>,
     data: PathBuf,
     jobs: Arc<Jobs>,
     open: Mutex<HashMap<String, Open>>,
 }
 
 impl Desks {
-    pub fn new(python: String, script: Option<PathBuf>, plugins: PathBuf, data: &Path, jobs: Arc<Jobs>) -> std::io::Result<Arc<Desks>> {
+    pub fn new(python: String, script: Option<PathBuf>, plugins: PathBuf, extra: Vec<String>, data: &Path, jobs: Arc<Jobs>) -> std::io::Result<Arc<Desks>> {
         let script = match script {
             Some(path) => path,
             None => {
@@ -55,7 +57,7 @@ impl Desks {
                 path
             }
         };
-        let desks = Arc::new(Desks { python, script, plugins, data: data.join("desk"), jobs, open: Mutex::default() });
+        let desks = Arc::new(Desks { python, script, plugins, extra, data: data.join("desk"), jobs, open: Mutex::default() });
         let watched = Arc::downgrade(&desks);
         tokio::spawn(async move {
             loop {
@@ -81,7 +83,7 @@ impl Desks {
 
     fn start(&self, slug: &str, project: &Path) -> Option<Session> {
         let mut command = Command::new(&self.python);
-        command.arg(&self.script).arg(project).arg("--plugins").arg(&self.plugins).arg("--data").arg(self.data.join(slug));
+        command.arg(&self.script).arg(project).arg("--plugins").arg(&self.plugins).arg("--data").arg(self.data.join(slug)).args(&self.extra);
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);

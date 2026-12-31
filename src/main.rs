@@ -58,6 +58,13 @@ enum Command {
         /// Who uses them can do about what a person at this machine could.
         #[arg(long)]
         desktop_panes: Option<PathBuf>,
+        /// With --desktop-panes: the Python console too. It runs any code as the server's user.
+        #[arg(long, requires = "desktop_panes")]
+        desktop_console: bool,
+        /// With --desktop-panes: the assistant that acts on the project, with the keys of the server (environment
+        /// or keychain), which the plugins can then read too. It can write and run scripts.
+        #[arg(long, requires = "desktop_panes")]
+        desktop_assistant: bool,
     },
 }
 
@@ -102,8 +109,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             println!("administrator {name} ready");
         }
-        Command::Serve { listen, insecure_cookies, python, plugin_commands, assistant, import_folder, desktop_panes } => {
-            let router = app(Arc::new(store), Config { data: args.data, secure_cookies: !insecure_cookies, python, engine: None, plugin_commands, assistant, import_folder, desktop_panes });
+        Command::Serve { listen, insecure_cookies, python, plugin_commands, assistant, import_folder, desktop_panes, desktop_console, desktop_assistant } => {
+            let desktop_args = [(desktop_console, "--console"), (desktop_assistant, "--assistant")].iter().filter(|(on, _)| *on).map(|(_, a)| a.to_string()).collect();
+            let router = app(Arc::new(store), Config { data: args.data, secure_cookies: !insecure_cookies, python, engine: None, plugin_commands, assistant, import_folder, desktop_panes, desktop_args });
             let listener = tokio::net::TcpListener::bind(listen).await?;
             println!("PPG web on http://{listen}");
             if !insecure_cookies {

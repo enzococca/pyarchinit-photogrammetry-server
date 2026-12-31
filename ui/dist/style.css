@@ -172,6 +172,7 @@ grid-template-areas:"top top top top top" "tools tools tools tools tools" "left 
 .dk-group legend{font-weight:600;padding:0 4px}
 .dk-label{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .dk-input{width:100%;box-sizing:border-box}
+textarea.dk-input[readonly]{font:12px/1.4 ui-monospace,Menlo,monospace}
 .dk-spin{display:inline-flex;gap:4px;align-items:center}
 .dk-spin input{width:8.5rem}
 .dk-image{max-width:100%;height:auto;align-self:flex-start}

@@ -43,6 +43,7 @@ fn server_with(extras: bool) -> Server {
         assistant: extras.then(|| "local".to_string()),
         import_folder: extras.then(|| dir.path().to_path_buf()),
         desktop_panes: extras.then(|| dir.path().join("plugins")),
+        desktop_args: Vec::new(),
     };
     Server { router: app(store.clone(), config), store, dir }
 }
