@@ -12,7 +12,28 @@ use ppg_server::web::{app, Config};
 
 type Done = Result<(), Box<dyn std::error::Error>>;
 
+/// Started from the Mac application with no terminal to speak in: open one and start again there.
+pub fn reopen_in_terminal() -> bool {
+    use std::io::IsTerminal;
+    if !cfg!(target_os = "macos") || std::io::stdin().is_terminal() {
+        return false;
+    }
+    let Ok(program) = std::env::current_exe() else { return false };
+    program.display().to_string().contains(".app/Contents/MacOS/")
+        && std::process::Command::new("open").args(["-a", "Terminal"]).arg(program).status().is_ok_and(|s| s.success())
+}
+
 pub async fn start(data: PathBuf, store: Store, again: bool, browser: bool) -> Done {
+    // already running: a second double click only shows it
+    if let Some(running) = Settings::load(&data).filter(|_| !again) {
+        if std::net::TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, running.port)), Duration::from_millis(500)).is_ok() {
+            println!("PPG web is already running: {}", running.address());
+            if browser {
+                setup::open_browser(&running.address());
+            }
+            return Ok(());
+        }
+    }
     let store = Arc::new(store);
     let settings = match Settings::load(&data).filter(|_| !again) {
         Some(settings) => settings,

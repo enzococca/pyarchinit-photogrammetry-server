@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>PPG — PyArchInit Photogrammetry</title>
+  <desc>The PPG monogram framed by viewfinder corners, with a lens-shaped G.</desc>
+  <defs>
+    <linearGradient id="tile" x1="24" y1="18" x2="223" y2="242" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#253E51"/>
+      <stop offset="1" stop-color="#101E2D"/>
+    </linearGradient>
+    <linearGradient id="lens" x1="162" y1="93" x2="220" y2="166" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#83F0E7"/>
+      <stop offset="1" stop-color="#52ACEF"/>
+    </linearGradient>
+  </defs>
+  <rect x="10" y="10" width="236" height="236" rx="55" fill="url(#tile)"/>
+  <path d="M34 82V68Q34 60 42 60H57M222 174V188Q222 196 214 196H199"
+        fill="none" stroke="#81A6BA" stroke-width="6" stroke-linecap="round"/>
+  <path d="M34 166V90H59C77 90 88 101 88 117C88 133 77 144 59 144H49V166Z
+           M49 105V129H59C68 129 73 125 73 117C73 109 68 105 59 105Z
+           M96 166V90H121C139 90 150 101 150 117C150 133 139 144 121 144H111V166Z
+           M111 105V129H121C130 129 135 125 135 117C135 109 130 105 121 105Z"
+        fill="#F5E9D3" fill-rule="evenodd"/>
+  <path d="M219 102C213 94 204 90 193 90C172 90 156 106 156 128
+           C156 150 172 166 193 166C204 166 214 162 222 154V123H191V137H207V147
+           C203 150 198 151 193 151C180 151 171 142 171 128
+           C171 114 180 105 193 105C200 105 205 108 209 112Z"
+        fill="url(#lens)"/>
+</svg>

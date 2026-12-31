@@ -79,3 +79,13 @@ fn where_it_listens_and_what_to_type() {
     s.save(dir.path()).unwrap();
     assert_eq!(Settings::load(dir.path()), Some(s));
 }
+
+#[test]
+fn starting_at_sign_in_says_where_the_program_and_the_data_are() {
+    use ppg_server::autostart::{agent, line, unit};
+    let plist = agent("/Applications/PPG Server.app/Contents/MacOS/ppg-server", "/home/a & b/data");
+    assert!(plist.contains("<string>/Applications/PPG Server.app/Contents/MacOS/ppg-server</string>") && plist.contains("a &amp; b") && plist.contains("RunAtLoad"));
+    let service = unit("/usr/bin/ppg-server", "/home/a/100%");
+    assert!(service.contains("ExecStart=\"/usr/bin/ppg-server\" --data \"/home/a/100%%\" --no-browser serve-configured"), "{service}");
+    assert_eq!(line(r"C:\ppg\ppg-server.exe", r"C:\data\"), r#""C:\ppg\ppg-server.exe" --data "C:\data" --no-browser serve-configured"#);
+}

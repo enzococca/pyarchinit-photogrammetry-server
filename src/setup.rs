@@ -31,12 +31,14 @@ pub struct Settings {
     pub assistant: bool,
     pub plugin_commands: bool,
     pub import_folder: Option<PathBuf>,
+    /// Start when the person signs in to the computer.
+    pub autostart: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings { access: "local".into(), port: 8090, domain: String::new(), email: String::new(), python: default_python(),
-            plugins: None, console: false, assistant: false, plugin_commands: false, import_folder: None }
+            plugins: None, console: false, assistant: false, plugin_commands: false, import_folder: None, autostart: false }
     }
 }
 
@@ -233,6 +235,7 @@ pub struct Answers {
     assistant: Option<String>,
     plugin_commands: Option<String>,
     import_folder: String,
+    autostart: Option<String>,
 }
 
 /// (Italian, English, Arabic) in the language of the page.
@@ -331,6 +334,7 @@ fn form(wizard: &Wizard, lang: &str, error: &str) -> Response {
 <label class=\"tick\"><input type=\"checkbox\" name=\"assistant\" {assistant}><span>{assistant_l}</span></label>\
 <label class=\"tick\"><input type=\"checkbox\" name=\"plugin_commands\" {commands}><span>{commands_l}</span></label>\
 <label>{import_l}<input type=\"text\" name=\"import_folder\" value=\"{import}\"></label></fieldset>\
+<fieldset><legend>{start_l}</legend><label class=\"tick\"><input type=\"checkbox\" name=\"autostart\" {autostart}><span>{auto_l}<small>{auto_n}</small></span></label></fieldset>\
 <button type=\"submit\">{go}</button></form>",
         title = l("Configura PPG web", "Set up PPG web", "إعداد PPG web"),
         admin = l("Amministratore", "Administrator", "المسؤول"),
@@ -370,6 +374,10 @@ fn form(wizard: &Wizard, lang: &str, error: &str) -> Response {
         import_l = l("Cartella da cui importare progetti (facoltativa)", "Folder to import projects from (optional)", "مجلد لاستيراد المشاريع منه (اختياري)"),
         import = was.import_folder.map(|p| escape(&p.display().to_string())).unwrap_or_default(),
         go = l("Salva e avvia", "Save and start", "احفظ وشغّل"),
+        start_l = l("Avvio", "Start", "التشغيل"),
+        autostart = checked(was.autostart),
+        auto_l = l("Avvia PPG web quando accedo al computer", "Start PPG web when I sign in to the computer", "شغّل PPG web عند تسجيل دخولي إلى الحاسوب"),
+        auto_n = l("Vale dal prossimo accesso; si toglie rifacendo la configurazione.", "From the next sign-in on; run the set-up again to turn it off.", "يسري ابتداءً من تسجيل الدخول التالي؛ أعد الإعداد لإيقافه."),
     );
     page(lang, "", &body)
 }
@@ -445,6 +453,7 @@ fn check(answers: &Answers, lang: &str) -> Result<Settings, &'static str> {
         assistant: answers.assistant.is_some(),
         plugin_commands: answers.plugin_commands.is_some(),
         import_folder,
+        autostart: answers.autostart.is_some(),
     })
 }
 
@@ -475,6 +484,10 @@ fn carry_out(wizard: &Wizard, mut settings: Settings, answers: &Answers, lang: &
         wizard.store.create_user(&answers.name, &answers.password, true)
     };
     made.map_err(|e| format!("{e:?}"))?;
+    // only when asked, or to take away what was asked before
+    if settings.autostart || Settings::load(&wizard.data).is_some_and(|was| was.autostart) {
+        crate::autostart::set(&wizard.data, settings.autostart).map_err(|e| format!("autostart: {e}"))?;
+    }
     settings.save(&wizard.data).map_err(|e| e.to_string())?;
     Ok(settings)
 }

@@ -28,6 +28,9 @@ struct Args {
 enum Command {
     /// Open the guided set-up again.
     Setup,
+    /// Start as it was set up and do nothing else (what starting at sign-in runs).
+    #[command(hide = true)]
+    ServeConfigured,
     /// Create an administrator (or set their new password); the password is asked.
     Admin { name: String },
     /// Bring an existing PPG project (.ppg) into a new web project. Its files are copied into the data folder,
@@ -79,9 +82,13 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // the Mac application, double clicked: it goes on in a Terminal window, where it is seen and can be stopped
+    if std::env::args().len() == 1 && launch::reopen_in_terminal() {
+        return Ok(());
+    }
     let args = Args::parse();
     let data = args.data.clone().unwrap_or_else(|| {
-        if matches!(args.command, None | Some(Command::Setup)) { setup::home_data() } else { "data".into() }
+        if matches!(args.command, None | Some(Command::Setup | Command::ServeConfigured)) { setup::home_data() } else { "data".into() }
     });
     std::fs::create_dir_all(&data)?;
     #[cfg(unix)]
@@ -96,6 +103,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     match command {
         Command::Setup => return launch::start(data, store, true, !args.no_browser).await,
+        Command::ServeConfigured => {
+            if setup::Settings::load(&data).is_none() {
+                return Err("not set up yet: start ppg-server without a command first".into());
+            }
+            return launch::start(data, store, false, false).await;
+        }
         Command::Import { slug, source, title, python } => {
             let title = title.unwrap_or_else(|| slug.clone());
             if store.project(&slug).is_none() {
