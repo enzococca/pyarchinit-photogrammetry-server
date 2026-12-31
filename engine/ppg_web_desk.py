@@ -21,12 +21,12 @@ KEPT_OUT = ("Plugin...", "Connetti", "database demo", "Automazione",
             "Apri l'assistente", "Pannello ")  # panes the page does not draw
 
 
-def _environment(data: Path, plugins: Path, project: Path, assistant: bool) -> None:
+def _environment(data: Path, plugins: Path, project: Path, assistant: bool, lang: str) -> None:
     """Set before the program is imported: nothing of the machine's user, everything in the server's folders."""
     os.environ.update(QT_QPA_PLATFORM="offscreen", PPG_RENDERER="software", PPG_NO_UPDATE_CHECK="1",
                       PPG_PLUGINS_DIR=str(plugins), PPG_PLUGINS_ENVIRONMENT="0", PPG_LOG_DIR=str(data / "log"),
                       PYARCHINIT_HOME=str(project.parent / "pyarchinit"), RUSTGIS_CONFIG_DIR=str(data / "rustgis"))
-    os.environ["PPG_LANG"] = "it"  # what is kept out of the menus is matched by these words
+    os.environ["PPG_LANG"] = lang
     # the server's own keys are not the plugins'; with the assistant on, its own are (environment or keychain)
     kept = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY") if assistant else ()
     if not assistant:
@@ -89,7 +89,7 @@ class Voice:
 
 
 class Desk:
-    def __init__(self, project: Path, data: Path, console: bool = False, assistant: bool = False):
+    def __init__(self, project: Path, data: Path, console: bool = False, assistant: bool = False, lang: str = "it"):
         from PySide6.QtCore import QSettings
         from PySide6.QtWidgets import QApplication
 
@@ -137,11 +137,18 @@ class Desk:
             doc.add_chunk("Chunk 1")
             doc.save(self.project)
         opened = self.project.stat().st_mtime_ns
+        # the program's words in the language asked, as far as this version of it has them
+        from pyarchinit_photogrammetry.gui import i18n
+
+        if lang not in i18n.LANGUAGES:
+            i18n.set_current("en")
+        i18n.install(self.app)
+        self.words = i18n
         self.window = MainWindow(ppg.Document.open(self.project), autoconnect=False, check_updates=False)
         self.window.request_geometry = self._request_geometry
         # panes of the program itself, each only when the server gives it
-        self.own = ([("console", "Console Python", self.window.console)] if console else []) + (
-            [("assistant", "Assistente", self.window.assistant)] if assistant else [])
+        self.own = ([("console", i18n.tr("Console Python"), self.window.console)] if console else []) + (
+            [("assistant", i18n.tr("Assistente"), self.window.assistant)] if assistant else [])
         self.voice = Voice()
         jarvis = self.window.assistant.jarvis
         if assistant:
@@ -230,10 +237,17 @@ class Desk:
         # a plugin with commands and no pane of its own is listed with its commands
         docked = {f[0].removeprefix("pane_plugin_").rsplit("_", 1)[0] for f in found} | {f[0].removeprefix("pane_plugin_") for f in found}
         titles = {i.title: i.name for i in self.window.plugins.plugins if i.active}
-        for menu in sorted({m for _, _, m, _ in self.actions() if m and m.split("/")[0] not in MENUS}):
+        for menu in sorted({m for _, _, m, _ in self.actions() if m and m.split("/")[0] not in self.menu_names()}):
             if menu in titles and titles[menu] not in docked:
                 found.append((f"commands:{menu}", menu, None, None))
         return [(i, t, None, w) for i, t, w in self.own] + sorted(found, key=lambda f: f[1].lower())
+
+    def menu_names(self) -> set:
+        """MENUS as they read in the program's language; the catalog's keys carry the mnemonics."""
+        if self.words.current() == "it":
+            return set(MENUS)
+        return {v.replace("&", "") for k, v in self.words.catalog().items() if k.replace("&", "") in MENUS} | {
+            m for m in MENUS if m == "PyArchInit"}
 
     def actions(self) -> list:
         found = []
@@ -254,10 +268,13 @@ class Desk:
         # the program's own menus; not those of files, of other programs on the server, of the program's set-up
         for action in self.window.menuBar().actions():
             title = action.text().replace("&", "")
-            if title in MENUS and action.menu() is not None:
+            if title in self.menu_names() and action.menu() is not None:
                 walk(action.menu(), [title])
         out = KEPT_OUT if any(i == "assistant" for i, _, _ in self.own) else (*KEPT_OUT, "Assistente")
-        own = [a for a in found if not any(w in f"{a[2]}/{a[1]}" for w in out)]
+        # matched on the Italian words and on what they read as in the language of the program
+        read = {value.replace("&", "") for key, value in self.words.catalog().items() if any(w in key for w in out)}
+        own = [a for a in found if not any(w in f"{a[2]}/{a[1]}" for w in out)
+               and not {a[1], *a[2].split("/")} & (read if self.words.current() != "it" else set())]
         return plugins + own
 
     def view2d(self):
@@ -332,7 +349,7 @@ class Desk:
             if isinstance(top, (QDialog, QMenu)) and top.isVisible():
                 number = self.node(top, "dialog")["n"]
                 dialogs.append({"title": top.windowTitle(), "n": number, "root": self.describe(top, top=True)})
-        return {"ok": True, "panes": [{"id": VIEW, "title": "Vista 2D del programma"}] + [{"id": n, "title": t} for n, t, _, _ in panes],
+        return {"ok": True, "panes": [{"id": VIEW, "title": {"it": "Vista 2D del programma", "ar": "العرض ثنائي الأبعاد للبرنامج"}.get(self.words.current(), "The program's 2D view")}] + [{"id": n, "title": t} for n, t, _, _ in panes],
                 "actions": [{"id": i, "title": t, "menu": m} for i, t, m, a in self.actions() if a.isEnabled()],
                 "view": view, "dialogs": dialogs, "voice": self.talking(),
                 "busy": bool(self.window.runner.busy) or self.talking() or bool(self.window.assistant.busy),
@@ -808,16 +825,17 @@ def main(argv) -> int:
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--console", action="store_true")
     parser.add_argument("--assistant", action="store_true")
+    parser.add_argument("--lang", choices=["it", "en", "ar"], default="it")
     given = parser.parse_args(argv)
     out = os.fdopen(os.dup(1), "w", encoding="utf-8")
     os.dup2(2, 1)  # C libraries print on file 1 too
     sys.stdout = sys.stderr
     given.data.mkdir(parents=True, exist_ok=True)
-    _environment(given.data.resolve(), given.plugins.resolve(), given.project.resolve(), given.assistant)
+    _environment(given.data.resolve(), given.plugins.resolve(), given.project.resolve(), given.assistant, given.lang)
 
     from PySide6.QtCore import QObject, QTimer, Signal
 
-    desk = Desk(given.project, given.data.resolve(), given.console, given.assistant)
+    desk = Desk(given.project, given.data.resolve(), given.console, given.assistant, given.lang)
 
     class Reader(QObject):
         line = Signal(str)

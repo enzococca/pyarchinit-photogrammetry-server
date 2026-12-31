@@ -210,16 +210,55 @@ pub struct Listed {
     pub role: String,
 }
 
+/// The language of the interface: the one chosen, else that of the browser.
+pub fn language() -> &'static str {
+    let window = web_sys::window();
+    let chosen = window.as_ref().and_then(|w| w.local_storage().ok().flatten()).and_then(|s| s.get_item("ppg.lang").ok().flatten());
+    let wanted = chosen.or_else(|| window.and_then(|w| w.navigator().language())).unwrap_or_default();
+    match wanted.get(..2) {
+        Some("it") => "it",
+        Some("ar") => "ar",
+        _ => "en",
+    }
+}
+
+/// English text -> Arabic, shared with the server's pages.
+fn arabic() -> &'static std::collections::HashMap<String, String> {
+    static TABLE: std::sync::OnceLock<std::collections::HashMap<String, String>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| serde_json::from_str(include_str!("../ar.json")).unwrap_or_default())
+}
+
 pub fn italian() -> bool {
-    web_sys::window().and_then(|w| w.navigator().language()).is_some_and(|l| l.starts_with("it"))
+    language() == "it"
 }
 
 pub fn t(it: &'static str, en: &'static str) -> &'static str {
-    if italian() {
-        it
-    } else {
-        en
+    match language() {
+        "it" => it,
+        "ar" => arabic().get(en).map_or(en, String::as_str),
+        _ => en,
     }
+}
+
+/// A name that comes from the server, in the two languages it has.
+pub fn label(it: &str, en: &str) -> String {
+    match language() {
+        "it" => it.to_string(),
+        "ar" => arabic().get(en).cloned().unwrap_or_else(|| en.to_string()),
+        _ => en.to_string(),
+    }
+}
+
+/// Keep the choice (also for the pages the server writes) and draw everything again.
+pub fn set_language(code: &str) {
+    let Some(window) = web_sys::window() else { return };
+    if let Ok(Some(storage)) = window.local_storage() {
+        let _ = storage.set_item("ppg.lang", code);
+    }
+    if let Some(document) = window.document().and_then(|d| web_sys::wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlDocument>(d).ok()) {
+        let _ = document.set_cookie(&format!("ppg_lang={code}; Path=/; Max-Age=31536000; SameSite=Lax"));
+    }
+    let _ = window.location().reload();
 }
 
 pub async fn fetch<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, String> {

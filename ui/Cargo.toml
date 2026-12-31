@@ -13,7 +13,7 @@ wasm-bindgen = "0.2"
 leptos = { version = "0.8", features = ["csr"] }
 gloo-net = { version = "0.6", default-features = false, features = ["http", "json"] }
 gloo-timers = { version = "0.3", features = ["futures"] }
-web-sys = { version = "0.3", features = ["FormData", "FileList", "File", "Blob", "HtmlInputElement", "HtmlSelectElement", "Window", "HtmlImageElement", "Element", "DomRect", "MouseEvent", "WheelEvent", "PointerEvent", "HtmlElement", "Storage", "Location", "Navigator"] }
+web-sys = { version = "0.3", features = ["FormData", "FileList", "File", "Blob", "HtmlInputElement", "HtmlSelectElement", "Window", "HtmlImageElement", "Element", "DomRect", "MouseEvent", "WheelEvent", "PointerEvent", "HtmlElement", "HtmlDocument", "Storage", "Location", "Navigator"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 console_error_panic_hook = "0.1"

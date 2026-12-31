@@ -61,7 +61,9 @@ pub fn Split(
             }
             on:pointermove=move |e: PointerEvent| {
                 if let Some((start, was)) = from.get_value() {
-                    let moved = if reverse { start - at(&e) } else { at(&e) - start };
+                    // written from the right, the panels change sides
+                    let far = reverse != (vertical && crate::api::language() == "ar");
+                    let moved = if far { start - at(&e) } else { at(&e) - start };
                     size.set(limit(if vertical { was + moved } else { was - moved }));
                 }
             }

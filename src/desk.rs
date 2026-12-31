@@ -82,9 +82,11 @@ impl Desks {
         self.open.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn start(&self, slug: &str, project: &Path) -> Option<Session> {
+    fn start(&self, slug: &str, project: &Path, lang: &str) -> Option<Session> {
         let mut command = Command::new(&self.python);
         command.arg(&self.script).arg(project).arg("--plugins").arg(&self.plugins).arg("--data").arg(self.data.join(slug)).args(&self.extra);
+        // the program speaks the language of who opens it
+        command.arg("--lang").arg(match lang { "en" => "en", "ar" => "ar", _ => "it" });
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);
@@ -157,7 +159,7 @@ impl Desks {
             return Err(Refusal::Running);
         }
         if held.is_none() {
-            *held = self.start(slug, &project);
+            *held = self.start(slug, &project, request["lang"].as_str().unwrap_or("it"));
             self.mark(slug, held.is_some(), false);
         }
         let answer = match held.as_mut() {

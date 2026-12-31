@@ -207,4 +207,6 @@ textarea.dk-input[readonly]{font:12px/1.4 ui-monospace,Menlo,monospace}
 .dk-page-body .dk-col{gap:4px}
 .dk-page-body textarea.dk-input[readonly]{min-height:7rem}
 .voice-error{position:fixed;bottom:40px;left:50%;transform:translateX(-50%);z-index:9;padding:8px 14px;background:var(--panel);border:2px solid #d62728;border-radius:6px}
+[dir=rtl] .stage,[dir=rtl] .photo,[dir=rtl] .dk-image,[dir=rtl] pre,[dir=rtl] textarea.dk-input[readonly]{direction:ltr}
+[dir=rtl] .search{margin-left:0;margin-right:auto}[dir=rtl] .search ul{right:auto;left:0}
 .dialog label.tick{display:flex;justify-content:flex-start;gap:8px}

@@ -16,13 +16,13 @@ button:hover{background:var(--hover)}
 button.primary{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:600}
 button.primary:hover{filter:brightness(1.08)}
 nav{display:flex;gap:18px;align-items:center;padding:10px 20px;background:var(--panel);border-bottom:1px solid var(--border)}
-nav b{margin-right:auto}nav form{margin:0}nav button{padding:4px 12px}
+nav b{margin-inline-end:auto}.languages{display:flex;gap:10px}.help .languages a{margin:0}nav form{margin:0}nav button{padding:4px 12px}
 main{max-width:52rem;margin:28px auto;padding:0 20px}
 h1{font-size:22px;margin:0 0 18px}h2{font-size:15px;margin:28px 0 10px}
 ul{list-style:none;padding:0;margin:0;background:var(--panel);border:1px solid var(--border);border-radius:10px}
 ul:empty{display:none}
 li{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--border)}
-li:last-child{border-bottom:0}li a{margin-right:auto;font-weight:600}li form{display:flex;gap:6px}li input,li button{padding:4px 9px}
+li:last-child{border-bottom:0}li a{margin-inline-end:auto;font-weight:600}li form{display:flex;gap:6px}li input,li button{padding:4px 9px}
 main form{margin:10px 0}code{word-break:break-all;background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:4px 8px}
 .open{font-size:16px}
 
@@ -35,7 +35,7 @@ main form{margin:10px 0}code{word-break:break-all;background:var(--panel);border
 .door button{width:100%;padding:11px;margin-top:8px}
 .door .note{min-height:1.5em;margin:0 0 12px;color:#b3261e}
 .door .help{color:var(--dim);font-size:13px;margin:28px 0 0}
-.drawing{background:#23272d;display:flex;align-items:center;justify-content:center;overflow:hidden;min-height:16rem}
+.drawing{direction:ltr;background:#23272d;display:flex;align-items:center;justify-content:center;overflow:hidden;min-height:16rem}
 .drawing svg{width:100%;height:100%;max-height:100vh}
 @media (max-width:760px){.door{grid-template-columns:1fr}.door .side{min-height:70vh}.drawing{display:none}}
 ";

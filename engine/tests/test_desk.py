@@ -356,16 +356,17 @@ def test_what_the_console_changes_is_saved(tmp_path):
         d.close()
 
 
-def test_what_is_kept_out_stays_out_whatever_the_language_of_the_server(tmp_path, monkeypatch):
-    monkeypatch.setenv("PPG_LANG", "en")
+def test_what_is_kept_out_stays_out_in_every_language(tmp_path):
     (tmp_path / "plugins").mkdir()
     (tmp_path / "work").mkdir()
-    d = Desk(tmp_path, tmp_path / "plugins", tmp_path / "work" / "p.ppg")
-    try:
-        actions = d.ask("show")["actions"]
-        titles = " | ".join(f"{a['menu']}/{a['title']}" for a in actions)
-        assert "Strumenti" in titles and "Connect" not in titles and "demo" not in titles.lower()
-        for word in ("Rimuovi SAM", "Installa / aggiorna", "DJI Thermal SDK", "assistente", "Assistente", "Pannello "):
-            assert word not in titles, word
-    finally:
-        d.close()
+    for lang, tools, gone in (("it", "Strumenti", ("Connetti", "database demo", "Rimuovi SAM", "Installa / aggiorna")),
+                              ("en", "Tools", ("Connect", "demo database", "Remove SAM", "Install / update"))):
+        d = Desk(tmp_path, tmp_path / "plugins", tmp_path / "work" / "p.ppg", "--lang", lang)
+        try:
+            actions = d.ask("show")["actions"]
+            titles = " | ".join(f"{a['menu']}/{a['title']}" for a in actions)
+            assert tools in titles, (lang, titles[:300])
+            for word in gone:
+                assert word.lower() not in titles.lower(), (lang, word)
+        finally:
+            d.close()

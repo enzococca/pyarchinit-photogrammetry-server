@@ -75,6 +75,7 @@ pub fn app(store: Arc<Store>, config: Config) -> Router {
         .merge(crate::ui::routes())
         .route("/", get(|| async { Redirect::to("/projects") }))
         .route("/login", get(login_page).post(login))
+        .route("/language/{code}", get(choose_language))
         .route("/logout", post(logout))
         .route("/projects", get(projects))
         .route("/p/{slug}", get(project))
@@ -197,20 +198,49 @@ async fn guard(State(app): Shared, request: Request, next: Next) -> Response {
 }
 
 // ---------------------------------------------------------------------------- pages
-struct Lang(bool);
+struct Lang(&'static str);
+
+/// English text -> Arabic, shared with the application (`ui/ar.json`).
+fn arabic() -> &'static HashMap<String, String> {
+    static TABLE: std::sync::OnceLock<HashMap<String, String>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| serde_json::from_str(include_str!("../ui/ar.json")).unwrap_or_default())
+}
 
 impl Lang {
+    /// The language chosen on the pages, else that of the browser.
     fn of(headers: &HeaderMap) -> Lang {
-        Lang(text_of(headers, header::ACCEPT_LANGUAGE).starts_with("it"))
+        let chosen = text_of(headers, header::COOKIE).split(';').find_map(|p| p.trim().strip_prefix("ppg_lang="));
+        let wanted = chosen.unwrap_or_else(|| text_of(headers, header::ACCEPT_LANGUAGE));
+        Lang(match wanted.get(..2) {
+            Some("it") => "it",
+            Some("ar") => "ar",
+            _ => "en",
+        })
     }
 
     fn t<'a>(&self, it: &'a str, en: &'a str) -> &'a str {
-        if self.0 {
-            it
-        } else {
-            en
+        match self.0 {
+            "it" => it,
+            "ar" => arabic().get(en).map_or(en, String::as_str),
+            _ => en,
         }
     }
+
+    /// `lang` and `dir` of a page.
+    fn html(&self) -> String {
+        format!("lang={} dir={}", self.0, if self.0 == "ar" { "rtl" } else { "ltr" })
+    }
+}
+
+const LANGUAGES: &str = "<span class=languages><a href=/language/it>Italiano</a> <a href=/language/en>English</a> <a href=/language/ar>العربية</a></span>";
+
+async fn choose_language(Path(code): Path<String>) -> Response {
+    let code = match code.as_str() {
+        "it" => "it",
+        "ar" => "ar",
+        _ => "en",
+    };
+    ([(header::SET_COOKIE, format!("ppg_lang={code}; Path=/; Max-Age=31536000; SameSite=Lax"))], Redirect::to("/")).into_response()
 }
 
 fn escape(text: &str) -> String {
@@ -220,7 +250,7 @@ fn escape(text: &str) -> String {
 fn page(lang: &Lang, user: Option<&User>, title: &str, body: &str) -> Html<String> {
     let nav = match user {
         Some(u) => format!(
-            "<nav><b>PPG web</b><a href=/app/>{}</a><a href=/account>{}</a>{}<form method=post action=/logout><button>{} ({})</button></form></nav>",
+            "<nav><b>PPG web</b><a href=/app/>{}</a><a href=/account>{}</a>{}{LANGUAGES}<form method=post action=/logout><button>{} ({})</button></form></nav>",
             lang.t("Progetti", "Projects"),
             lang.t("Il mio account", "My account"),
             if u.admin { format!("<a href=/admin>{}</a>", lang.t("Amministrazione", "Administration")) } else { String::new() },
@@ -230,9 +260,9 @@ fn page(lang: &Lang, user: Option<&User>, title: &str, body: &str) -> Html<Strin
         None => String::new(),
     };
     Html(format!(
-        "<!doctype html><html lang={}><meta charset=utf-8><meta name=viewport content=\"width=device-width\">\
+        "<!doctype html><html {}><meta charset=utf-8><meta name=viewport content=\"width=device-width\">\
          <title>{title} - PPG web</title><style>{STYLE}</style>{nav}<main><h1>{title}</h1>{body}</main>",
-        lang.t("it", "en"),
+        lang.html(),
         title = escape(title)
     ))
 }
@@ -248,15 +278,15 @@ fn refused(lang: &Lang, user: &User, status: StatusCode, it: &str, en: &str) -> 
 
 fn login_form(lang: &Lang, note: &str) -> Html<String> {
     Html(format!(
-        "<!doctype html><html lang={}><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">\
+        "<!doctype html><html {}><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">\
          <title>PPG web - {}</title><style>{STYLE}</style><div class=door><section class=side>\
          <h1>PPG web</h1><p class=sub>{}</p><p class=note role=alert>{note}</p>\
          <form method=post action=/login>\
          <label>{}<input name=name autocomplete=username autocapitalize=none autofocus required></label>\
          <label>Password<input type=password name=password autocomplete=current-password required></label>\
          <button class=primary>{}</button></form>\
-         <p class=help>{}</p></section><div class=drawing>{PLAN}</div></div>",
-        lang.t("it", "en"),
+         <p class=help>{}</p><p class=help>{LANGUAGES}</p></section><div class=drawing>{PLAN}</div></div>",
+        lang.html(),
         lang.t("Accesso", "Sign in"),
         lang.t("Fotogrammetria di scavo, dalle foto alla pianta delle unità.", "Excavation photogrammetry, from photos to the plan of the units."),
         lang.t("Utente", "User"),

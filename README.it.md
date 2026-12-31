@@ -15,28 +15,27 @@ Chi non è membro di un progetto non lo vede e non ne scarica i file. Non c'è r
 
 ## Installazione
 
-Sulla macchina che farà da server (Linux, Windows o macOS):
+1. Scarica `ppg-server` per il tuo sistema (da GitHub: *Actions > build*, l'ultima esecuzione) oppure compilalo
+   con [Rust](https://rustup.rs): `cargo build --release`.
+2. Avvialo (doppio clic, o `./ppg-server` da terminale). Si apre nel browser la **configurazione guidata**:
+   lingua, amministratore e password, come accedervi (solo questo computer, rete locale con https, dominio con
+   certificato automatico, dietro un proxy), installazione di PPG, plugin, opzioni.
+3. Premi *Salva e avvia*. Le volte dopo parte direttamente; per cambiare: `ppg-server setup`.
 
-1. [Rust](https://rustup.rs) e Python 3.10-3.12.
-2. PPG nel suo ambiente:
-   ```sh
-   python -m venv ppg-env
-   ppg-env/bin/pip install "pyarchinit-photogrammetry[all]"      # Windows: ppg-env\Scripts\pip
-   ```
-3. Questo repository (non è ancora pubblicato: copia la cartella), poi `cargo build --release`.
-4. Il primo amministratore, e il server:
-   ```sh
-   ./target/release/ppg-server --data /srv/ppg admin tuonome      # chiede la password
-   ./target/release/ppg-server --data /srv/ppg serve --python ppg-env/bin/python
-   ```
+La pagina di configurazione si apre solo sul computer stesso, con un codice monouso. Su un server senza schermo:
+`ssh -L 8090:127.0.0.1:8090 utente@server` e apri l'indirizzo che il programma stampa. Su Linux servono anche
+`apt install libsqlite3-mod-spatialite libegl1 libgl1 libgomp1`; per la porta 443 senza essere root:
+`sudo setcap cap_net_bind_service=+ep ppg-server`.
 
-Per una prova sulla stessa macchina aggiungi `--insecure-cookies` e apri http://127.0.0.1:8090. Per PyArchInit serve
-SpatiaLite installato (su Linux, anche senza schermo: `apt install libsqlite3-mod-spatialite libegl1 libgl1 libgomp1`).
+I dati stanno nella cartella dell'utente (`ppg-server` in *Application Support*, *AppData* o `~/.local/share`):
+è quella da salvare nei backup.
 
-Per le finestre dei plugin copia le cartelle dei plugin installati dal programma desktop (senza `_data`) in una
-cartella del server e aggiungi `--desktop-panes QUELLA_CARTELLA`. Su macOS stanno in
-`~/Library/Application Support/pyarchinit-photogrammetry/plugins`; `PPG_PLUGINS_DIR=QUELLA_CARTELLA ppg plugins install NOME`
-li installa direttamente lì. Su un server senza schermo non serve altro: il programma gira senza finestre.
+### A mano
+
+```sh
+ppg-server --data /srv/ppg admin tuonome     # chiede la password
+ppg-server --data /srv/ppg serve --insecure-cookies   # prova in locale: http://127.0.0.1:8090
+```
 
 In rete locale senza https: `serve --listen 0.0.0.0:8090 --insecure-cookies` (le password viaggiano in chiaro).
 Su internet va messo dietro https; con [Caddy](https://caddyserver.com) la configurazione è tutta qui:

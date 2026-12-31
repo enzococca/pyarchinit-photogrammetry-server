@@ -80,6 +80,10 @@ fn Projects() -> impl IntoView {
 }
 
 fn main() {
+    if let Some(root) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element()) {
+        let _ = root.set_attribute("lang", api::language());
+        let _ = root.set_attribute("dir", if api::language() == "ar" { "rtl" } else { "ltr" });
+    }
     console_error_panic_hook::set_once();
     leptos::mount::mount_to_body(App);
 }

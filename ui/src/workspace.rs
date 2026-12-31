@@ -10,7 +10,7 @@ use leptos::task::spawn_local;
 use serde_json::{json, Value};
 use web_sys::wasm_bindgen::JsCast;
 
-use crate::api::{fetch, italian, refusal, t, Command, Job, Marker, Project};
+use crate::api::{label, language, set_language, fetch, italian, refusal, t, Command, Job, Marker, Project};
 use crate::photo::{markers_over, Canvas, Tool};
 use crate::desk::{Desk, DeskPage, DeskPanel};
 use crate::search::{Entry, Found, Search};
@@ -282,7 +282,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
         "import" | "import_project" => t("Importo il progetto", "Importing the project").to_string(),
         "plugin" => "Plugin".to_string(),
         "ask" => t("Assistente", "Assistant").to_string(),
-        _ => commands.get().iter().find(|c| c.id == id).map(|c| if italian() { c.it.clone() } else { c.en.clone() }).unwrap_or_else(|| id.to_string()),
+        _ => commands.get().iter().find(|c| c.id == id).map(|c| label(&c.it, &c.en)).unwrap_or_else(|| id.to_string()),
     };
 
     let place = Callback::new(move |(x, y): (f64, f64)| {
@@ -310,7 +310,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
                 return view! { <hr/> }.into_any();
             }
             let command = commands.get().into_iter().find(|c| c.id == *id);
-            let label = command.as_ref().map(|c| if italian() { c.it.clone() } else { c.en.clone() }).unwrap_or_default();
+            let label = command.as_ref().map(|c| label(&c.it, &c.en)).unwrap_or_default();
             let lack = p.as_ref().and_then(|p| missing(id, p));
             let title = lack.map_or(label.clone(), |w| format!("{label}: {w}"));
             view! {
@@ -606,7 +606,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
     // what the search finds: the steps and tools of the page, then the panes and commands of the desktop
     let entries = Signal::derive(move || {
         let mut found: Vec<Entry> = commands.get().into_iter().map(|c| {
-            let name = if italian() { c.it.clone() } else { c.en.clone() };
+            let name = label(&c.it, &c.en);
             let place = if c.tool { t("Strumenti", "Tools") } else { t("Flusso di lavoro", "Workflow") };
             Entry { name, place: place.to_string(), what: Found::Step(c) }
         }).collect();
@@ -721,7 +721,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
         if batch.get() {
             chosen_steps.set_value((HashSet::new(), false));
             let boxes = STEPS.iter().filter(|s| !s.0.is_empty()).map(|(id, icon, colour)| {
-                let label = commands.get_untracked().iter().find(|c| c.id == *id).map(|c| if italian() { c.it.clone() } else { c.en.clone() }).unwrap_or_default();
+                let label = commands.get_untracked().iter().find(|c| c.id == *id).map(|c| label(&c.it, &c.en)).unwrap_or_default();
                 view! {
                     <label class="tick"><input type="checkbox" value=*id on:change=move |e| chosen_steps.update_value(|c| {
                         if event_target_checked(&e) { c.0.insert(id.to_string()); } else { c.0.remove(*id); }
@@ -793,11 +793,11 @@ pub fn Workspace(slug: String) -> impl IntoView {
     let dialog_view = move || {
         dialog.get().map(|command| {
             let values = StoredValue::new(HashMap::<String, String>::new());
-            let title = if italian() { command.it.clone() } else { command.en.clone() };
+            let title = label(&command.it, &command.en);
             let icon = STEPS.iter().find(|s| s.0 == command.id).map_or(("chunk", "slate"), |s| (s.1, s.2));
             let fields = command.params.iter().map(|p| {
                 let name = p.name.clone();
-                let label = if italian() { p.it.clone() } else { p.en.clone() };
+                let label = label(&p.it, &p.en);
                 let set = move |v: String| values.update_value(|all| { all.insert(name.clone(), v); });
                 if p.kind == "text" {
                     view! { <label>{label}<input type="text" on:input=move |e| set(event_target_value(&e))/></label> }.into_any()
@@ -890,6 +890,9 @@ pub fn Workspace(slug: String) -> impl IntoView {
                 <button title=t("Mostra o nascondi foto e registro", "Show or hide photos and log") aria-pressed=move || (dock.get() > 0.0).to_string()
                     on:click=move |_| crate::split::toggle("ppg.dock", dock, 178.0)>{t("Foto e registro", "Photos and log")}</button>
                 <Search entries=entries wake=wake run=found/>
+                <select aria-label="Language" on:change=move |e| set_language(&event_target_value(&e))>
+                    {[("it", "Italiano"), ("en", "English"), ("ar", "العربية")].map(|(code, name)| view! { <option value=code selected=language() == code>{name}</option> })}
+                </select>
                 <a href=format!("/p/{}", slug.get_value())>{t("Condivisione", "Sharing")}</a>
                 <a href="/account">{t("Il mio account", "My account")}</a>
             </header>
@@ -944,7 +947,7 @@ pub fn Workspace(slug: String) -> impl IntoView {
             <Show when=move || menu.get()>
                 <div class="menu" role="menu">
                     {move || commands.get().into_iter().filter(|c| c.tool).map(|c| {
-                        let label = if italian() { c.it.clone() } else { c.en.clone() };
+                        let label = label(&c.it, &c.en);
                         let id = format!("tool-{}", c.id);
                         view! { <button role="menuitem" id=id on:click=move |_| { menu.set(false); dialog.set(Some(c.clone())); }>{label}</button> }
                     }).collect_view()}

@@ -76,6 +76,7 @@ impl Desk {
         };
         self.waiting.set(true);
         if let Some(map) = request.as_object_mut() {
+            map.entry("lang").or_insert_with(|| json!(crate::api::language()));
             map.entry("pane").or_insert_with(|| json!(self.pane.get_untracked()));
         }
         let op = request["op"].as_str().unwrap_or_default().to_string();

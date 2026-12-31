@@ -1,0 +1,30 @@
+name: build
+# the program ready to run for the three systems; started by hand or by a version tag
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, name: ppg-server-linux-x86_64, file: ppg-server }
+          - { os: macos-15, name: ppg-server-macos-arm64, file: ppg-server }
+          - { os: windows-latest, name: ppg-server-windows-x86_64, file: ppg-server.exe }
+    runs-on: ${{ matrix.os }}
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: target/release/${{ matrix.file }}
