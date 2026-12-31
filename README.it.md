@@ -15,17 +15,22 @@ Chi non è membro di un progetto non lo vede e non ne scarica i file. Non c'è r
 
 ## Installazione
 
-1. Scarica `ppg-server` per il tuo sistema (da GitHub: *Actions > build*, l'ultima esecuzione) oppure compilalo
-   con [Rust](https://rustup.rs): `cargo build --release`.
-2. Avvialo (doppio clic, o `./ppg-server` da terminale). Si apre nel browser la **configurazione guidata**:
+1. Scarica l'installatore per il tuo sistema dalla [pagina delle release](https://github.com/enzococca/pyarchinit-photogrammetry-server/releases):
+   * macOS (Apple Silicon), `.dmg`: trascina **PPG Server** in Applicazioni;
+   * Windows 10/11 (x86_64), `-setup.exe`: non è firmato, SmartScreen avvisa (*Ulteriori informazioni > Esegui comunque*);
+   * Debian/Ubuntu (x86_64), `.deb`: `sudo apt install ./ppg-server_*_amd64.deb`.
+
+   Oppure compilalo con [Rust](https://rustup.rs): `cargo build --release`.
+2. Avvia **PPG Server** (su Linux, `ppg-server` da terminale). Si apre nel browser la **configurazione guidata**:
    lingua, amministratore e password, come accedervi (solo questo computer, rete locale con https, dominio con
    certificato automatico, dietro un proxy), installazione di PPG, plugin, opzioni.
-3. Premi *Salva e avvia*. Le volte dopo parte direttamente; per cambiare: `ppg-server setup`.
+3. Premi *Salva e avvia*. Le volte dopo parte direttamente; per cambiare: `ppg-server setup`
+(su macOS `"/Applications/PPG Server.app/Contents/MacOS/ppg-server" setup`).
 
 La pagina di configurazione si apre solo sul computer stesso, con un codice monouso. Su un server senza schermo:
-`ssh -L 8090:127.0.0.1:8090 utente@server` e apri l'indirizzo che il programma stampa. Su Linux servono anche
-`apt install libsqlite3-mod-spatialite libegl1 libgl1 libgomp1`; per la porta 443 senza essere root:
-`sudo setcap cap_net_bind_service=+ep ppg-server`.
+`ssh -L 8090:127.0.0.1:8090 utente@server` e apri l'indirizzo che il programma stampa. Il `.deb` installa le librerie di
+sistema che servono; con un binario compilato da te serve anche `apt install libsqlite3-mod-spatialite libegl1 libgl1
+libgomp1`. Su Linux, per la porta 443 senza essere root: `sudo setcap cap_net_bind_service=+ep "$(command -v ppg-server)"`.
 
 I dati stanno nella cartella dell'utente (`ppg-server` in *Application Support*, *AppData* o `~/.local/share`):
 è quella da salvare nei backup.
